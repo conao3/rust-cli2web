@@ -1,6 +1,6 @@
 [package]
 name = "cli2web"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel (Linux on WebAssembly)"
 license = "Apache-2.0"

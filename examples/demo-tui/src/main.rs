@@ -118,11 +118,18 @@ fn main() -> io::Result<()> {
                     ),
                     Span::raw("  Real Linux 7.x on WebAssembly (unkernel)  "),
                     Span::styled(
-                        format!("PTY {}x{}  Subprocess runs: {}", size.width, size.height, run_count),
+                        format!(
+                            "PTY {}x{}  Subprocess runs: {}",
+                            size.width, size.height, run_count
+                        ),
                         Style::default().fg(Color::Green),
                     ),
                 ]))
-                .block(Block::default().borders(Borders::ALL).title("cli2web Live Demo"));
+                .block(
+                    Block::default()
+                        .borders(Borders::ALL)
+                        .title("cli2web Live Demo"),
+                );
                 f.render_widget(header, outer[0]);
 
                 let body = Layout::default()
@@ -176,11 +183,24 @@ fn main() -> io::Result<()> {
                 f.render_widget(probe, right[1]);
 
                 let footer = Paragraph::new(Line::from(vec![
-                    Span::styled(" ↑/↓ or j/k ", Style::default().fg(Color::Yellow).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        " ↑/↓ or j/k ",
+                        Style::default()
+                            .fg(Color::Yellow)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("select file  "),
-                    Span::styled(" r ", Style::default().fg(Color::Green).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        " r ",
+                        Style::default()
+                            .fg(Color::Green)
+                            .add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("re-run fork/exec probe  "),
-                    Span::styled(" q / Ctrl-C ", Style::default().fg(Color::Red).add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        " q / Ctrl-C ",
+                        Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw("quit to Linux shell"),
                 ]))
                 .block(Block::default().borders(Borders::ALL));
@@ -191,7 +211,9 @@ fn main() -> io::Result<()> {
                 match event::read()? {
                     Event::Key(key) if key.kind == KeyEventKind::Press => match key.code {
                         KeyCode::Char('q') | KeyCode::Esc => break,
-                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => break,
+                        KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
+                            break;
+                        }
                         KeyCode::Down | KeyCode::Char('j') => {
                             let i = list_state.selected().unwrap_or(0);
                             let next = if i + 1 >= files.len() { 0 } else { i + 1 };
@@ -223,7 +245,9 @@ fn main() -> io::Result<()> {
     if let Err(err) = res {
         eprintln!("demo-tui error: {err}");
     } else {
-        println!("\x1b[32m[demo-tui]\x1b[0m Exited cleanly after {run_count} subprocess probe(s). Try `demo-tui --probe`!");
+        println!(
+            "\x1b[32m[demo-tui]\x1b[0m Exited cleanly after {run_count} subprocess probe(s). Try `demo-tui --probe`!"
+        );
     }
     Ok(())
 }

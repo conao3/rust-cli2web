@@ -58,7 +58,11 @@ fn dir_data_bytes(root: &Path) -> Result<(u64, u64)> {
     Ok((total_bytes, entry_count))
 }
 
-fn run_mkfs_ext4(staging_dir: &Path, out_path: &Path, size_kib: u64) -> Result<std::process::Output> {
+fn run_mkfs_ext4(
+    staging_dir: &Path,
+    out_path: &Path,
+    size_kib: u64,
+) -> Result<std::process::Output> {
     if out_path.exists() {
         fs::remove_file(out_path).ok();
     }
@@ -85,12 +89,7 @@ fn run_mkfs_ext4(staging_dir: &Path, out_path: &Path, size_kib: u64) -> Result<s
 
 fn build_ext4(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
     let (data_bytes, entries) = dir_data_bytes(staging_dir)?;
-    // Overhead for superblock, inode tables, bitmaps, and directory blocks.
-    let overhead_bytes = 1024 * 1024 + entries * 4096;
-    let raw_bytes = (data_bytes + data_bytes / 5 + overhead_bytes).max(2 * 1024 * 1024);
-    // Align up to 64 KiB boundary (friendly to HTTP Range chunk sizes).
-    let aligned_bytes = raw_bytes.div_ceil(65536) * 65536;
-    let size_kib = aligned_bytes / 1024;
+    let size_kib = crate::policy::compute_ext4_size_kib(data_bytes, entries);
 
     let out_path = out_dir.join("demo.ext4");
     let mut output = run_mkfs_ext4(staging_dir, &out_path, size_kib)?;
@@ -117,8 +116,8 @@ fn build_ext4(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
 
 fn build_tar(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
     let out_path = out_dir.join("demo.tar");
-    let file = fs::File::create(&out_path)
-        .with_context(|| format!("create {}", out_path.display()))?;
+    let file =
+        fs::File::create(&out_path).with_context(|| format!("create {}", out_path.display()))?;
     let mut builder = tar::Builder::new(file);
 
     for entry in WalkDir::new(staging_dir).sort_by_file_name() {

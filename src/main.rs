@@ -1,26 +1,20 @@
-mod assets;
-mod builder;
-mod disk;
-mod licenses;
-mod preview;
-mod server;
-
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
+use cli2web::assets::{copy_vendor_assets, default_cache_dir, resolve_all};
+use cli2web::builder::{parse_file_mapping, resolve_or_build_binary, stage_demo_tree};
+use cli2web::disk::{DiskFormatArg, build_disk_image};
+use cli2web::licenses::write_licenses;
+use cli2web::policy::{model as policy_model, nat_from_u64, nat_to_u64};
+use cli2web::preview::{PreviewConfig, generate_preview_and_snippet};
+use cli2web::server::{ServeOptions, serve};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde::Serialize;
 use std::fs;
-use std::io::Write;
+use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use walkdir::WalkDir;
-
-use crate::assets::{copy_vendor_assets, default_cache_dir, resolve_all};
-use crate::builder::{parse_file_mapping, resolve_or_build_binary, stage_demo_tree};
-use crate::disk::{DiskFormatArg, build_disk_image};
-use crate::licenses::write_licenses;
-use crate::preview::{PreviewConfig, generate_preview_and_snippet};
-use crate::server::{ServeOptions, serve};
 
 const INDEX_HTML_TEMPLATE: &str = include_str!("../assets/index.html");
 const APP_JS_TEMPLATE: &str = include_str!("../assets/app.js");
@@ -38,6 +32,13 @@ const COI_SCRIPT_BLOCK: &str = r#"<script>
   </script>
   <script src="./coi-serviceworker.min.js"></script>"#;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+enum OutputFormat {
+    Json,
+    Text,
+    Table,
+}
+
 #[derive(Debug, Parser)]
 #[command(
     name = "cli2web",
@@ -45,42 +46,73 @@ const COI_SCRIPT_BLOCK: &str = r#"<script>
     about = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel (Linux on WebAssembly)"
 )]
 struct Cli {
+    /// Output format (json, text, or table)
+    #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Json)]
+    output: OutputFormat,
+
+    /// Emit verbose diagnostic output to stderr
+    #[arg(long, global = true, default_value_t = false)]
+    debug: bool,
+
     #[command(subcommand)]
-    command: Commands,
+    command: TopCommand,
 }
 
 #[derive(Debug, Subcommand)]
-enum Commands {
-    /// Build a static browser demo bundle + GitHub README preview card & Markdown snippet
-    Build(Box<BuildArgs>),
-    /// Serve a generated bundle locally with HTTP Range (206) support
-    Serve(ServeArgs),
+enum TopCommand {
+    /// Build browser demo bundles from CLI/TUI tools
+    Bundle {
+        #[command(subcommand)]
+        subcommand: BundleSubcommand,
+    },
+    /// Serve generated browser demo bundles locally
+    Server {
+        #[command(subcommand)]
+        subcommand: ServerSubcommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum BundleSubcommand {
+    /// Build a static browser demo bundle, preview SVG, and GitHub README snippet
+    BuildBundle(Box<BuildBundleArgs>),
+}
+
+#[derive(Debug, Subcommand)]
+enum ServerSubcommand {
+    /// Start an HTTP/1.1 static server with HTTP Range (206) support
+    StartServer(StartServerArgs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 enum WorkerMode {
-    /// Run in Web Worker with coi-serviceworker (graceful fallback to main thread if needed)
+    /// Run in Web Worker with coi-serviceworker (fallback to main thread if needed)
     Auto,
     /// Run in Web Worker with coi-serviceworker
     Worker,
-    /// Run in Web Worker without coi-serviceworker (no first-visit reload, postMessage transport)
+    /// Run in Web Worker without coi-serviceworker (no first-visit reload)
     WorkerNoCoi,
     /// Run on browser main thread (no service worker, single CPU)
     Main,
 }
 
 impl WorkerMode {
-    fn as_str(&self) -> &'static str {
+    fn to_model(self) -> policy_model::WorkerKind {
         match self {
-            WorkerMode::Auto => "auto",
-            WorkerMode::Worker => "worker",
-            WorkerMode::WorkerNoCoi => "worker-no-coi",
-            WorkerMode::Main => "main",
+            WorkerMode::Auto => policy_model::WorkerKind::Auto,
+            WorkerMode::Worker => policy_model::WorkerKind::Worker,
+            WorkerMode::WorkerNoCoi => policy_model::WorkerKind::WorkerNoCoi,
+            WorkerMode::Main => policy_model::WorkerKind::Main,
         }
     }
+}
 
-    fn uses_coi(&self) -> bool {
-        matches!(self, WorkerMode::Auto | WorkerMode::Worker)
+fn worker_kind_str(kind: &policy_model::WorkerKind) -> &'static str {
+    match kind {
+        policy_model::WorkerKind::Auto => "auto",
+        policy_model::WorkerKind::Worker => "worker",
+        policy_model::WorkerKind::WorkerNoCoi => "worker-no-coi",
+        policy_model::WorkerKind::Main => "main",
     }
 }
 
@@ -102,13 +134,12 @@ impl AfterExitMode {
 }
 
 #[derive(Debug, Parser)]
-struct BuildArgs {
-    /// Path to a pre-built aarch64-unknown-linux-musl static ELF binary.
-    /// If omitted, cross-builds the Cargo project in --cargo-dir (default: current directory).
+struct BuildBundleArgs {
+    /// Path to a pre-built aarch64-unknown-linux-musl static ELF binary
     #[arg(long)]
     bin: Option<PathBuf>,
 
-    /// Cargo project directory to cross-build when --bin is not specified
+    /// Cargo project directory to cross-build when --bin is omitted
     #[arg(long)]
     cargo_dir: Option<PathBuf>,
 
@@ -117,14 +148,14 @@ struct BuildArgs {
     bin_name: Option<String>,
 
     /// Additional aarch64 static binaries to install into /demo/bin
-    #[arg(long = "extra-bin")]
+    #[arg(long, num_args = 1..)]
     extra_bins: Vec<PathBuf>,
 
-    /// Sample files or directories to bundle into /demo/work (SRC or SRC:DEST; repeatable)
-    #[arg(short = 'f', long = "files")]
+    /// Sample files or directories to bundle into /demo/work (SRC or SRC:DEST)
+    #[arg(long, num_args = 1..)]
     files: Vec<String>,
 
-    /// Startup command executed inside the Linux PTY (default: primary binary name)
+    /// Startup command executed inside the Linux PTY (supports file:// and file:///dev/stdin)
     #[arg(long)]
     cmd: Option<String>,
 
@@ -136,8 +167,11 @@ struct BuildArgs {
     #[arg(long)]
     title: Option<String>,
 
-    /// Short description shown in the header and README preview image
-    #[arg(long, default_value = "Interactive CLI/TUI demo running on real Linux in WebAssembly")]
+    /// Short description shown in the header and README preview image (supports file://)
+    #[arg(
+        long,
+        default_value = "Interactive CLI/TUI demo running on real Linux in WebAssembly"
+    )]
     description: String,
 
     /// Public demo URL (e.g. https://<user>.github.io/<repo>/) for README-SNIPPET.md
@@ -149,7 +183,7 @@ struct BuildArgs {
     repo: Option<String>,
 
     /// Output directory for the static site bundle
-    #[arg(short = 'o', long, default_value = "dist")]
+    #[arg(long, default_value = "dist")]
     out: PathBuf,
 
     /// Guest disk image format (ext4 with HTTP Range + OverlayFS, or pure-Rust tar via 9p)
@@ -160,15 +194,19 @@ struct BuildArgs {
     #[arg(long, value_enum, default_value_t = WorkerMode::Auto)]
     worker: WorkerMode,
 
+    /// Enable coi-serviceworker when worker mode allows it
+    #[arg(long, overrides_with = "no_coi")]
+    coi: bool,
+
     /// Disable coi-serviceworker even when using worker mode
-    #[arg(long)]
+    #[arg(long, overrides_with = "coi")]
     no_coi: bool,
 
     /// Guest memory size in MiB
     #[arg(long, default_value_t = 256)]
     memory: u32,
 
-    /// Guest CPU count (effective > 1 only in cross-origin isolated worker mode)
+    /// Guest CPU count (clamped to 1..=16; >1 active when cross-origin isolated in worker mode)
     #[arg(long, default_value_t = 1)]
     cpus: u32,
 
@@ -182,9 +220,9 @@ struct BuildArgs {
 }
 
 #[derive(Debug, Parser)]
-struct ServeArgs {
+struct StartServerArgs {
     /// Directory to serve
-    #[arg(default_value = "dist")]
+    #[arg(long, default_value = "dist")]
     dir: PathBuf,
 
     /// Bind host
@@ -192,12 +230,16 @@ struct ServeArgs {
     host: String,
 
     /// Bind port
-    #[arg(short = 'p', long, default_value_t = 8080)]
+    #[arg(long, default_value_t = 8080)]
     port: u16,
 
     /// Emit Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy directly from server
-    #[arg(long)]
+    #[arg(long, overrides_with = "no_coi")]
     coi: bool,
+
+    /// Do not emit COOP/COEP headers from server (simulate GitHub Pages)
+    #[arg(long, overrides_with = "coi")]
+    no_coi: bool,
 }
 
 #[derive(Serialize)]
@@ -223,21 +265,52 @@ struct DiskConfig {
     size_bytes: u64,
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct BuildBundleOutput {
+    output_dir: String,
+    binary_name: String,
+    binary_path: String,
+    static_binary: bool,
+    startup_command: String,
+    guest_disk_path: String,
+    guest_disk_format: String,
+    guest_disk_bytes: u64,
+    sample_file_count: usize,
+    worker_mode: String,
+    coi_enabled: bool,
+    cpus: u32,
+    memory_mib: u32,
+    bundle_raw_bytes: u64,
+    bundle_gzip_bytes: u64,
+    preview_svg_path: String,
+    readme_snippet_path: String,
+    third_party_path: String,
+}
+
+fn load_value(raw: &str) -> Result<String> {
+    match policy_model::locate(raw) {
+        policy_model::Location::Stdin => {
+            let mut buf = String::new();
+            io::stdin()
+                .read_to_string(&mut buf)
+                .context("read value from stdin")?;
+            Ok(buf.trim_end_matches(['\r', '\n']).to_owned())
+        }
+        policy_model::Location::File { path } => {
+            let content = fs::read_to_string(&path)
+                .with_context(|| format!("read value from file://{path}"))?;
+            Ok(content.trim_end_matches(['\r', '\n']).to_owned())
+        }
+        policy_model::Location::Literal { text } => Ok(text),
+    }
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
         .replace('>', "&gt;")
         .replace('"', "&quot;")
-}
-
-fn format_bytes(n: u64) -> String {
-    if n >= 1024 * 1024 {
-        format!("{:.2} MiB", n as f64 / (1024.0 * 1024.0))
-    } else if n >= 1024 {
-        format!("{:.1} KiB", n as f64 / 1024.0)
-    } else {
-        format!("{n} B")
-    }
 }
 
 fn gzip_size(path: &Path) -> Result<u64> {
@@ -248,7 +321,53 @@ fn gzip_size(path: &Path) -> Result<u64> {
     Ok(out.len() as u64)
 }
 
-fn run_build(args: BuildArgs) -> Result<()> {
+fn emit_output(out: &BuildBundleOutput, format: OutputFormat) -> Result<()> {
+    match format {
+        OutputFormat::Json => {
+            println!("{}", serde_json::to_string_pretty(out)?);
+        }
+        OutputFormat::Text => {
+            println!(
+                "{}\t{}\t{}\t{}\t{}\t{}",
+                out.output_dir,
+                out.binary_name,
+                out.guest_disk_format,
+                out.bundle_raw_bytes,
+                out.bundle_gzip_bytes,
+                out.worker_mode
+            );
+        }
+        OutputFormat::Table => {
+            let rows = [
+                ("OutputDir", out.output_dir.clone()),
+                ("BinaryName", out.binary_name.clone()),
+                ("BinaryPath", out.binary_path.clone()),
+                ("StaticBinary", out.static_binary.to_string()),
+                ("StartupCommand", out.startup_command.clone()),
+                ("GuestDiskPath", out.guest_disk_path.clone()),
+                ("GuestDiskFormat", out.guest_disk_format.clone()),
+                ("GuestDiskBytes", out.guest_disk_bytes.to_string()),
+                ("SampleFileCount", out.sample_file_count.to_string()),
+                ("WorkerMode", out.worker_mode.clone()),
+                ("CoiEnabled", out.coi_enabled.to_string()),
+                ("Cpus", out.cpus.to_string()),
+                ("MemoryMib", out.memory_mib.to_string()),
+                ("BundleRawBytes", out.bundle_raw_bytes.to_string()),
+                ("BundleGzipBytes", out.bundle_gzip_bytes.to_string()),
+                ("PreviewSvgPath", out.preview_svg_path.clone()),
+                ("ReadmeSnippetPath", out.readme_snippet_path.clone()),
+                ("ThirdPartyPath", out.third_party_path.clone()),
+            ];
+            for (k, v) in rows {
+                println!("{k:20} {v}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) -> Result<()> {
+    let description = load_value(&args.description)?;
     let resolved_bin = resolve_or_build_binary(
         args.bin.as_deref(),
         args.cargo_dir.as_deref(),
@@ -261,14 +380,29 @@ fn run_build(args: BuildArgs) -> Result<()> {
         .map(|s| parse_file_mapping(s))
         .collect::<Result<Vec<_>>>()?;
 
-    let title = args.title.unwrap_or_else(|| resolved_bin.name.clone());
-    let command = args.cmd.unwrap_or_else(|| resolved_bin.name.clone());
-    let include_coi = args.worker.uses_coi() && !args.no_coi;
-    let effective_worker_mode = if args.no_coi && args.worker.uses_coi() {
-        WorkerMode::WorkerNoCoi
-    } else {
-        args.worker
+    let title = match args.title {
+        Some(t) => load_value(&t)?,
+        None => resolved_bin.name.clone(),
     };
+    let command = match args.cmd {
+        Some(c) => load_value(&c)?,
+        None => resolved_bin.name.clone(),
+    };
+
+    let plan = policy_model::resolve_worker(
+        args.worker.to_model(),
+        args.no_coi,
+        nat_from_u64(args.cpus as u64),
+    );
+    let include_coi = plan.include_coi;
+    let effective_worker_mode = worker_kind_str(&plan.effective_mode).to_string();
+    let effective_cpus = nat_to_u64(&plan.cpus) as u32;
+
+    if debug {
+        eprintln!(
+            "[cli2web] worker={effective_worker_mode} coi={include_coi} cpus={effective_cpus}"
+        );
+    }
 
     let cache_dir = match args.cache_dir {
         Some(p) => p,
@@ -293,7 +427,7 @@ fn run_build(args: BuildArgs) -> Result<()> {
     let coi_block = if include_coi { COI_SCRIPT_BLOCK } else { "" };
     let rendered_html = INDEX_HTML_TEMPLATE
         .replace("{{TITLE}}", &html_escape(&title))
-        .replace("{{DESCRIPTION}}", &html_escape(&args.description))
+        .replace("{{DESCRIPTION}}", &html_escape(&description))
         .replace("{{COI_SCRIPT}}", coi_block);
 
     fs::write(args.out.join("index.html"), rendered_html).context("write index.html")?;
@@ -302,13 +436,13 @@ fn run_build(args: BuildArgs) -> Result<()> {
 
     let demo_cfg = DemoConfig {
         title: title.clone(),
-        description: args.description.clone(),
+        description: description.clone(),
         command: command.clone(),
         after_exit: args.after_exit.as_str().to_string(),
-        worker_mode: effective_worker_mode.as_str().to_string(),
+        worker_mode: effective_worker_mode.clone(),
         coi_enabled: include_coi,
         memory_mib: args.memory,
-        cpus: args.cpus.max(1),
+        cpus: effective_cpus,
         repo_url: args.repo.clone(),
         disk: DiskConfig {
             format: built_disk.format.as_str().to_string(),
@@ -325,7 +459,7 @@ fn run_build(args: BuildArgs) -> Result<()> {
     generate_preview_and_snippet(
         &PreviewConfig {
             title: &title,
-            description: &args.description,
+            description: &description,
             command: &command,
             demo_url: args.url.as_deref(),
             sample_files: &sample_files,
@@ -333,7 +467,6 @@ fn run_build(args: BuildArgs) -> Result<()> {
         &args.out,
     )?;
 
-    // Compute bundle size summary.
     let mut total_raw = 0u64;
     let mut total_gz = 0u64;
     for entry in WalkDir::new(&args.out) {
@@ -344,51 +477,70 @@ fn run_build(args: BuildArgs) -> Result<()> {
         }
     }
 
-    println!();
-    println!("cli2web build complete -> {}", args.out.display());
-    println!(
-        "  Binary:       {} ({}, {})",
-        resolved_bin.name,
-        resolved_bin.path.display(),
-        if resolved_bin.is_static { "static aarch64" } else { "dynamic aarch64" }
-    );
-    println!("  Startup cmd:  {}", command);
-    println!(
-        "  Guest disk:   {} ({}, {})",
-        built_disk.path.display(),
-        built_disk.format.as_str(),
-        format_bytes(built_disk.size_bytes)
-    );
-    println!("  Sample files: {}", sample_files.len());
-    println!(
-        "  Worker mode:  {} (coi-serviceworker: {})",
-        effective_worker_mode.as_str(),
-        if include_coi { "enabled" } else { "disabled" }
-    );
-    println!(
-        "  Bundle size:  {} raw / ~{} gzipped",
-        format_bytes(total_raw),
-        format_bytes(total_gz)
-    );
-    println!("  Preview card: {}", args.out.join("preview.svg").display());
-    println!("  README copy:  {}", args.out.join("README-SNIPPET.md").display());
-    println!("  Licenses:     {}", args.out.join("THIRD-PARTY.md").display());
-    println!();
-    println!("Test locally:");
-    println!("  cli2web serve {}", args.out.display());
-
+    let report = BuildBundleOutput {
+        output_dir: args.out.display().to_string(),
+        binary_name: resolved_bin.name,
+        binary_path: resolved_bin.path.display().to_string(),
+        static_binary: resolved_bin.is_static,
+        startup_command: command,
+        guest_disk_path: built_disk.path.display().to_string(),
+        guest_disk_format: built_disk.format.as_str().to_string(),
+        guest_disk_bytes: built_disk.size_bytes,
+        sample_file_count: sample_files.len(),
+        worker_mode: effective_worker_mode,
+        coi_enabled: include_coi,
+        cpus: effective_cpus,
+        memory_mib: args.memory,
+        bundle_raw_bytes: total_raw,
+        bundle_gzip_bytes: total_gz,
+        preview_svg_path: args.out.join("preview.svg").display().to_string(),
+        readme_snippet_path: args.out.join("README-SNIPPET.md").display().to_string(),
+        third_party_path: args.out.join("THIRD-PARTY.md").display().to_string(),
+    };
+    emit_output(&report, output_format)?;
     Ok(())
 }
 
-fn main() -> Result<()> {
-    let cli = Cli::parse();
-    match cli.command {
-        Commands::Build(args) => run_build(*args),
-        Commands::Serve(args) => serve(ServeOptions {
+fn main() -> ExitCode {
+    let cli = match Cli::try_parse() {
+        Ok(c) => c,
+        Err(err) => {
+            let is_help_or_version = matches!(
+                err.kind(),
+                clap::error::ErrorKind::DisplayHelp | clap::error::ErrorKind::DisplayVersion
+            );
+            let _ = err.print();
+            return if is_help_or_version {
+                ExitCode::SUCCESS
+            } else {
+                ExitCode::from(nat_to_u64(&policy_model::usage_exit_code()) as u8)
+            };
+        }
+    };
+
+    let result = match cli.command {
+        TopCommand::Bundle {
+            subcommand: BundleSubcommand::BuildBundle(args),
+        } => run_build(*args, cli.output, cli.debug),
+        TopCommand::Server {
+            subcommand: ServerSubcommand::StartServer(args),
+        } => serve(ServeOptions {
             dir: args.dir,
             host: args.host,
             port: args.port,
-            coi_headers: args.coi,
+            coi_headers: args.coi && !args.no_coi,
         }),
+    };
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            if cli.debug {
+                eprintln!("{err:?}");
+            } else {
+                eprintln!("error: {err:#}");
+            }
+            ExitCode::from(nat_to_u64(&policy_model::domain_exit_code()) as u8)
+        }
     }
 }

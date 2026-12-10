@@ -121,7 +121,10 @@ pub fn ensure_asset(cache_dir: &Path, spec: NpmAssetSpec) -> Result<PathBuf> {
         .unpack(tmp.path())
         .with_context(|| format!("extract {}@{}", spec.package_name, spec.version))?;
 
-    fs::write(tmp.path().join(".cli2web-verified"), format!("{actual_sha}\n"))?;
+    fs::write(
+        tmp.path().join(".cli2web-verified"),
+        format!("{actual_sha}\n"),
+    )?;
 
     if target.exists() {
         fs::remove_dir_all(&target).ok();

@@ -30,7 +30,12 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
     let files_line = if cfg.sample_files.is_empty() {
         "README.txt  (ready in /demo/work)".to_string()
     } else {
-        let shown: Vec<&str> = cfg.sample_files.iter().take(4).map(|s| s.as_str()).collect();
+        let shown: Vec<&str> = cfg
+            .sample_files
+            .iter()
+            .take(4)
+            .map(|s| s.as_str())
+            .collect();
         let mut s = shown.join("   ");
         if cfg.sample_files.len() > 4 {
             s.push_str(&format!("   (+{} more)", cfg.sample_files.len() - 4));

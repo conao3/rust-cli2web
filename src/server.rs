@@ -60,30 +60,17 @@ fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
     let spec = header.trim().strip_prefix("bytes=")?;
     let first = spec.split(',').next()?.trim();
     let (start_s, end_s) = first.split_once('-')?;
-    if total == 0 {
-        return None;
-    }
-    if start_s.is_empty() {
-        let suffix: u64 = end_s.parse().ok()?;
-        if suffix == 0 {
-            return None;
-        }
-        let start = total.saturating_sub(suffix);
-        return Some((start, total - 1));
-    }
-    let start: u64 = start_s.parse().ok()?;
-    if start >= total {
-        return None;
-    }
-    let end = if end_s.is_empty() {
-        total - 1
+    let (has_start, start_val) = if start_s.is_empty() {
+        (false, 0)
     } else {
-        end_s.parse::<u64>().ok()?.min(total - 1)
+        (true, start_s.parse::<u64>().ok()?)
     };
-    if end < start {
-        return None;
-    }
-    Some((start, end))
+    let (has_end, end_val) = if end_s.is_empty() {
+        (false, 0)
+    } else {
+        (true, end_s.parse::<u64>().ok()?)
+    };
+    crate::policy::resolve_byte_range(has_start, start_val, has_end, end_val, total)
 }
 
 fn write_simple_response(
@@ -129,7 +116,12 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     }
 
     if method != "GET" && method != "HEAD" {
-        write_simple_response(&mut stream, "405 Method Not Allowed", "Method Not Allowed\n", coi_headers)?;
+        write_simple_response(
+            &mut stream,
+            "405 Method Not Allowed",
+            "Method Not Allowed\n",
+            coi_headers,
+        )?;
         return Ok(());
     }
 
@@ -227,12 +219,13 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     let listener = TcpListener::bind(&addr).with_context(|| format!("bind {addr}"))?;
     let local_addr = listener.local_addr()?;
 
-    eprintln!(
-        "[cli2web] Serving {} at http://{} (HTTP Range: enabled, server COOP/COEP headers: {})",
-        root.display(),
-        local_addr,
-        if opts.coi_headers { "on" } else { "off (testing coi-serviceworker / GitHub Pages mode)" }
-    );
+    let startup = serde_json::json!({
+        "Url": format!("http://{local_addr}"),
+        "Directory": root.display().to_string(),
+        "RangeEnabled": true,
+        "ServerCoiHeaders": opts.coi_headers,
+    });
+    println!("{startup}");
 
     for stream in listener.incoming() {
         match stream {

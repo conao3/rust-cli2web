@@ -39,9 +39,9 @@ pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
             PathBuf::from(trimmed)
         }
         None => {
-            let name = src
-                .file_name()
-                .ok_or_else(|| anyhow::anyhow!("cannot determine filename for {}", src.display()))?;
+            let name = src.file_name().ok_or_else(|| {
+                anyhow::anyhow!("cannot determine filename for {}", src.display())
+            })?;
             PathBuf::from(name)
         }
     };
@@ -49,23 +49,19 @@ pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
 }
 
 pub fn validate_aarch64_elf(path: &Path) -> Result<bool> {
-    let mut f = fs::File::open(path)
-        .with_context(|| format!("open binary {}", path.display()))?;
+    let mut f = fs::File::open(path).with_context(|| format!("open binary {}", path.display()))?;
     let mut hdr = [0u8; 64];
     f.read_exact(&mut hdr)
         .with_context(|| format!("read ELF header from {}", path.display()))?;
 
-    if &hdr[0..4] != b"\x7fELF" {
-        bail!("{} is not an ELF binary (missing \\x7fELF magic)", path.display());
-    }
-    if hdr[4] != 2 || hdr[5] != 1 {
-        bail!("{} is not a 64-bit little-endian ELF binary", path.display());
-    }
-    let e_machine = u16::from_le_bytes([hdr[18], hdr[19]]);
-    if e_machine != 183 {
+    if !crate::policy::check_aarch64_elf_header(&hdr) {
+        let e_machine = u16::from_le_bytes([hdr[18], hdr[19]]);
         bail!(
-            "{} has ELF e_machine={} (expected 183 / EM_AARCH64). Build for {}",
+            "{} is not a 64-bit little-endian AArch64 ELF binary (magic={:?}, class={}, endian={}, e_machine={}). Build for {}",
             path.display(),
+            &hdr[0..4],
+            hdr[4],
+            hdr[5],
             e_machine,
             TARGET_TRIPLE
         );
@@ -113,7 +109,9 @@ pub fn resolve_or_build_binary(
         let name = bin_name_override
             .map(ToOwned::to_owned)
             .or_else(|| path.file_name().map(|s| s.to_string_lossy().into_owned()))
-            .ok_or_else(|| anyhow::anyhow!("cannot determine binary name for {}", path.display()))?;
+            .ok_or_else(|| {
+                anyhow::anyhow!("cannot determine binary name for {}", path.display())
+            })?;
         return Ok(ResolvedBinary {
             path: path.to_path_buf(),
             name,
@@ -144,7 +142,11 @@ fn find_rust_lld_in_sysroot() -> Option<(PathBuf, bool)> {
         return None;
     }
     let sysroot = PathBuf::from(String::from_utf8_lossy(&sysroot_out.stdout).trim());
-    let has_musl_target = sysroot.join("lib").join("rustlib").join(TARGET_TRIPLE).exists();
+    let has_musl_target = sysroot
+        .join("lib")
+        .join("rustlib")
+        .join(TARGET_TRIPLE)
+        .exists();
 
     let rustlib = sysroot.join("lib").join("rustlib");
     let entries = fs::read_dir(rustlib).ok()?;
@@ -157,10 +159,19 @@ fn find_rust_lld_in_sysroot() -> Option<(PathBuf, bool)> {
     None
 }
 
-fn cross_build_cargo(project_dir: &Path, bin_name_override: Option<&str>) -> Result<ResolvedBinary> {
+fn cross_build_cargo(
+    project_dir: &Path,
+    bin_name_override: Option<&str>,
+) -> Result<ResolvedBinary> {
     let manifest_path = project_dir.join("Cargo.toml");
     let meta_out = Command::new("cargo")
-        .args(["metadata", "--no-deps", "--format-version", "1", "--manifest-path"])
+        .args([
+            "metadata",
+            "--no-deps",
+            "--format-version",
+            "1",
+            "--manifest-path",
+        ])
         .arg(&manifest_path)
         .output()
         .context("run `cargo metadata` (is cargo on PATH?)")?;
@@ -170,8 +181,8 @@ fn cross_build_cargo(project_dir: &Path, bin_name_override: Option<&str>) -> Res
             String::from_utf8_lossy(&meta_out.stderr)
         );
     }
-    let meta: serde_json::Value = serde_json::from_slice(&meta_out.stdout)
-        .context("parse cargo metadata JSON")?;
+    let meta: serde_json::Value =
+        serde_json::from_slice(&meta_out.stdout).context("parse cargo metadata JSON")?;
     let target_dir = PathBuf::from(
         meta["target_directory"]
             .as_str()
@@ -220,20 +231,16 @@ fn cross_build_cargo(project_dir: &Path, bin_name_override: Option<&str>) -> Res
     .arg(&manifest_path);
 
     let has_linker_env = std::env::var("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER").is_ok();
-    if !has_linker_env
-        && let Some((lld_path, has_target)) = find_rust_lld_in_sysroot()
-    {
+    if !has_linker_env && let Some((lld_path, has_target)) = find_rust_lld_in_sysroot() {
         if !has_target {
             bail!(
                 "Rust target `{TARGET_TRIPLE}` is not installed. Install it with: rustup target add {TARGET_TRIPLE}"
             );
         }
-        eprintln!(
-            "[cli2web] Cross-building `{chosen_bin}` for {TARGET_TRIPLE} using rust-lld..."
-        );
+        eprintln!("[cli2web] Cross-building `{chosen_bin}` for {TARGET_TRIPLE} using rust-lld...");
         cmd.env("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER", &lld_path);
-        let existing_flags = std::env::var("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS")
-            .unwrap_or_default();
+        let existing_flags =
+            std::env::var("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS").unwrap_or_default();
         let flags = if existing_flags.is_empty() {
             "-C target-feature=+crt-static -C link-self-contained=yes".to_string()
         } else {
@@ -257,7 +264,10 @@ fn cross_build_cargo(project_dir: &Path, bin_name_override: Option<&str>) -> Res
         .join("release")
         .join(&chosen_bin);
     if !built_path.exists() {
-        bail!("expected built binary not found at {}", built_path.display());
+        bail!(
+            "expected built binary not found at {}",
+            built_path.display()
+        );
     }
 
     let is_static = validate_aarch64_elf(&built_path)?;

@@ -1,0 +1,23 @@
+{
+  "format": "leanfran-lock",
+  "version": 2,
+  "languages": {
+    "rust": {
+      "inputs": {
+        "compiler": "8/4.35.0",
+        "library": "945acb6a73f8b09b303abe1c06ed73bffd4a013928a60f751c8b6b18cf6c8b71",
+        "host": "",
+        "proofs": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+      },
+      "blocks": [
+        {
+          "name": "cli2web::policy::model",
+          "source": "src/policy.rs",
+          "hash": "43c103b6db7d937128c567b478b3d0c6afb8ec4cacbd4b55d756b49a973f6eb0"
+        }
+      ],
+      "theorems": [],
+      "functions": []
+    }
+  }
+}

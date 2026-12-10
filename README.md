@@ -1,50 +1,131 @@
+<p align="center">
+  <img src="docs/assets/banner.png" alt="cli2web: Turn CLI and TUI tools into zero-server browser demos" width="880">
+</p>
+
+<p align="center"><strong>Turn CLI and TUI tools into zero-server browser demos</strong></p>
+
+<p align="center">
+  <a href="https://github.com/conao3/rust-cli2web/actions/workflows/ci.yml"><img src="https://github.com/conao3/rust-cli2web/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/rust-cli2web" alt="License: Apache-2.0"></a>
+  <a href="Cargo.toml"><img src="https://img.shields.io/badge/Rust-edition%202024-orange" alt="Rust edition 2024"></a>
+  <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
+  <a href="https://github.com/conao3/rust-cli2web/stargazers"><img src="https://img.shields.io/github/stars/conao3/rust-cli2web?style=flat" alt="GitHub stars"></a>
+</p>
+
+<p align="center">
+  <a href="#quick-start">Quick start</a> |
+  <a href="#cli">CLI</a> |
+  <a href="#generated-bundle">Generated bundle</a> |
+  <a href="#license-separation">License separation</a> |
+  <a href="#formal-verification">Formal verification</a> |
+  <a href="#development">Development</a>
+</p>
+
 # cli2web
 
-Convert Rust (or any Linux `aarch64`) CLI and TUI tools into a **zero-server, GitHub Pages-ready interactive browser demo** + **GitHub README preview card & 1-line Markdown snippet**, powered by [pithings/unkernel](https://github.com/pithings/unkernel) (Linux 7.x on WebAssembly).
+Shipping an interactive demo for a CLI or TUI tool normally requires hosting a container backend, recording static GIFs that visitors cannot interact with, or rewriting the program for WASI without `fork`, `exec`, or real PTY signals.
 
-## Features
+`cli2web` compiles or packages an unmodified `aarch64-unknown-linux-musl` binary and sample files into a static site powered by [pithings/unkernel](https://github.com/pithings/unkernel) (Linux 7.x on WebAssembly) plus a GitHub README preview card and Markdown snippet. Deploy the output directory to GitHub Pages for zero server cost, and visitors can launch a real Linux terminal (PTY, `fork/exec`, `Ctrl-C`, and `SIGWINCH` resize) in one click.
 
-- **1-command build**: Cross-builds your Cargo project to `aarch64-unknown-linux-musl` (or accepts a pre-built static binary with `--bin`) and packs sample files into a lightweight read-only `ext4` disk image (fetched lazily over HTTP Range requests with `ignoreValidator: true` for GitHub Pages) mounted under a writable `tmpfs` OverlayFS. Falls back to pure-Rust `demo.tar` + 9p/tmpfs if `mkfs.ext4` is unavailable.
-- **Real Linux PTY in the browser**: Full `fork`/`exec`, `Ctrl-C`, `SIGWINCH` resize, 24-bit ANSI colors, and alternate screen (`ratatui`, `crossterm`, etc.) via `xterm.js` + `unkernel`.
-- **Execution modes**: Web Worker + `coi-serviceworker` (`auto` / `worker`), Web Worker without reload (`worker-no-coi`), or main thread (`main`).
-- **README assets included**: Generates `preview.svg` (terminal card with Play button overlay) and `README-SNIPPET.md` (1-line Markdown embed).
-- **Clean license separation**: `cli2web` itself is dual-licensed **MIT OR Apache-2.0** and ships zero GPL code. Runtime assets (`unkernel.wasm`, `web.mjs`, `@xterm/xterm`, `@xterm/addon-fit`, `coi-serviceworker`) are fetched from pinned npm tarballs (SHA-256 verified and cached locally) at build time, and the generated `dist/` includes `THIRD-PARTY.md`, `licenses/GPL-2.0.txt`, `licenses/UNKERNEL-MIT.txt`, and UI footer attribution.
-- **Built-in local server**: `cli2web serve ./dist` serves static files with full HTTP Range (`206 Partial Content`) support.
+The name `cli2web` pairs `cli` (command-line and terminal tools) with `2web` (to the web), describing the single-step conversion from a Linux CLI binary to a static web bundle.
 
-## Quick Start
+## Quick start
 
-```bash
-# Build from a Cargo project (auto cross-builds for aarch64-unknown-linux-musl)
-cli2web build \
+```sh
+nix run github:conao3/rust-cli2web -- bundle build-bundle \
   --cargo-dir ./examples/demo-tui \
-  --files ./examples/demo-tui/samples/welcome.md \
-  --files ./examples/demo-tui/samples/server.log \
-  --files ./examples/demo-tui/samples/config.json \
+  --files ./examples/demo-tui/samples/welcome.md ./examples/demo-tui/samples/server.log ./examples/demo-tui/samples/config.json \
   --title "demo-tui" \
-  --description "Interactive ratatui TUI running on Linux 7.x in WebAssembly" \
   --url "https://<user>.github.io/<repo>/" \
   --out ./dist
-
-# Or bundle a pre-built static aarch64-unknown-linux-musl binary
-cli2web build --bin ./target/aarch64-unknown-linux-musl/release/mytool -f ./samples -o ./dist
-
-# Preview locally (HTTP Range enabled)
-cli2web serve ./dist
 ```
 
-## Generated Output (`./dist`)
+Before: visitors only see static terminal screenshots in your `README.md` and must install your tool locally to try it.
 
-| File | Description |
+After: `cli2web` writes a static GitHub Pages bundle and a one-line Markdown snippet (`./dist/README-SNIPPET.md`):
+
+```json
+{
+  "OutputDir": "dist",
+  "BinaryName": "demo-tui",
+  "GuestDiskFormat": "ext4",
+  "WorkerMode": "auto",
+  "CoiEnabled": true,
+  "BundleRawBytes": 17638400,
+  "BundleGzipBytes": 5998000,
+  "PreviewSvgPath": "dist/preview.svg",
+  "ReadmeSnippetPath": "dist/README-SNIPPET.md",
+  "ThirdPartyPath": "dist/THIRD-PARTY.md"
+}
+```
+
+Preview locally with HTTP Range (`206 Partial Content`) support:
+
+```sh
+nix run . -- server start-server --dir ./dist --port 8080
+```
+
+## CLI
+
+`cli2web` follows AWS CLI style grammar (`cli2web [global options] <command> <subcommand> [--parameter value ...]`) with PascalCase JSON output by default (`--output json|text|table`, `--debug`, `--version`) and exit codes `0` (success), `252` (usage error), `254` (domain/runtime error), and `255` (unexpected failure).
+
+### `bundle build-bundle`
+
+Builds the static demo bundle, guest disk image, README preview card (`preview.svg`), and `README-SNIPPET.md`.
+
+Key parameters:
+
+- `--bin <PATH>`: Pre-built static `aarch64-unknown-linux-musl` ELF binary (validated for 64-bit LE AArch64).
+- `--cargo-dir <DIR>`: Cross-build a Cargo project for `aarch64-unknown-linux-musl` when `--bin` is omitted (uses `rust-lld` automatically when available).
+- `--bin-name <NAME>`: Target binary name inside `/demo/bin`.
+- `--extra-bins <PATH...>`: Additional static AArch64 binaries to place in `/demo/bin`.
+- `--files <SRC[:DEST]...>`: Sample files or directories placed under `/demo/work`.
+- `--cmd <COMMAND>`: Startup command executed in the guest PTY (supports `file://` and `file:///dev/stdin`).
+- `--after-exit shell|restart`: Drop into `/bin/sh` after exit (default) or restart the command.
+- `--disk-format auto|ext4|tar`: Generate a compact journal-less `demo.ext4` (fetched lazily via HTTP Range with `ignoreValidator: true` for GitHub Pages and mounted under a writable `tmpfs` OverlayFS), or pure-Rust `demo.tar` via 9p when `mkfs.ext4` is unavailable.
+- `--worker auto|worker|worker-no-coi|main`, `--coi` / `--no-coi`: Configure Web Worker execution and `coi-serviceworker` cross-origin isolation.
+- `--memory <MIB>`, `--cpus <N>`: Guest memory (default 256 MiB) and CPU count (clamped to `1..=16`).
+- `--title <TEXT>`, `--description <TEXT|file://...>`, `--url <URL>`, `--repo <URL>`, `--out <DIR>`.
+
+### `server start-server`
+
+Serves a generated directory over HTTP/1.1 with RFC 9110 `Range` (`206 Partial Content`) support and prints a single PascalCase JSON line with the bound URL.
+
+- `--dir <DIR>`: Directory to serve (default `dist`).
+- `--host <HOST>`, `--port <PORT>`: Listen address (default `127.0.0.1:8080`).
+- `--coi` / `--no-coi`: Emit COOP/COEP headers directly from the server or leave them to `coi-serviceworker.min.js` (default `--no-coi` simulates GitHub Pages).
+
+## Generated bundle
+
+| File | Purpose |
 | --- | --- |
-| `index.html`, `app.js`, `style.css`, `config.json` | Self-contained terminal UI (Run / Shell / Reset buttons, status pill, license footer) |
-| `demo.ext4` (or `demo.tar`) | Guest disk image containing `/demo/bin/<tool>` and `/demo/work/<samples>` |
-| `coi-serviceworker.min.js` | Enables COOP/COEP cross-origin isolation on GitHub Pages for `SharedArrayBuffer` transport |
-| `vendor/unkernel/` | Pinned `unkernel.wasm` (GPL-2.0-or-later) and browser SDK (`web.mjs`, MIT) |
-| `vendor/xterm/` | Pinned `@xterm/xterm` and `@xterm/addon-fit` (MIT) |
-| `preview.svg`, `README-SNIPPET.md` | Clickable GitHub README preview card and copy-paste Markdown snippet |
-| `THIRD-PARTY.md`, `licenses/` | Full third-party license notices and GPL-2.0 text |
+| `index.html`, `app.js`, `style.css`, `config.json` | Self-contained terminal UI with Run, Shell, Reset buttons, boot status, and license links |
+| `demo.ext4` or `demo.tar` | Guest disk image holding `/demo/bin/<tool>` and `/demo/work/<samples>` |
+| `coi-serviceworker.min.js` | Enables COOP/COEP headers on GitHub Pages for `SharedArrayBuffer` transport |
+| `vendor/unkernel/` | Pinned `unkernel.wasm` (Linux 7.3 + BusyBox 1.37.0, GPL-2.0-or-later) and `web.mjs` SDK (MIT) |
+| `vendor/xterm/` | Pinned `@xterm/xterm` and `@xterm/addon-fit` ES modules (MIT) |
+| `preview.svg`, `README-SNIPPET.md` | Clickable terminal preview card with play button overlay and one-line README snippet |
+| `THIRD-PARTY.md`, `licenses/` | Full third-party license texts and upstream source references |
 
-## License
+## License separation
 
-- `cli2web` source code and crate: **MIT OR Apache-2.0** ([LICENSE-MIT](./LICENSE-MIT), [LICENSE-APACHE](./LICENSE-APACHE))
-- Generated output bundles include third-party runtime assets governed by their respective licenses (notably `unkernel.wasm` under GPL-2.0-or-later); see `THIRD-PARTY.md` in each generated bundle.
+- `rust-cli2web` source code and crate are licensed under **Apache-2.0** ([LICENSE](LICENSE)) and contain zero GPL-licensed code or binaries.
+- At build time, `cli2web` downloads pinned npm tarballs (`unkernel`, `@xterm/xterm`, `@xterm/addon-fit`, `coi-serviceworker`), verifies their SHA-256 digests, caches them under `~/.cache/cli2web`, and writes `THIRD-PARTY.md`, `licenses/GPL-2.0.txt`, and `licenses/UNKERNEL-MIT.txt` into the generated output directory alongside footer links in `index.html`.
+
+## Formal verification
+
+Pure decision and sizing logic in `src/policy.rs` is written in Lean 4, compiled to Rust with [leanfran](https://github.com/conao3/lean-leanfran), and audited for mutant coverage with [leanassay](https://github.com/conao3/lean-leanassay) (`make audit`):
+
+- `locate`: `file:///dev/stdin`, `file://<path>`, and literal input classification.
+- `resolveRange`: RFC 9110 byte-range clamping, bounds (`startPos <= endPos < total`), and empty-file rejection.
+- `ext4SizeKib`: minimum 2 MiB floor, 64 KiB alignment, capacity coverage, and minimality.
+- `resolveWorker`: COI enablement equivalence, `--no-coi` downgrade, and CPU clamping (`1..=16`).
+- `isAarch64Elf`: exact 64-bit little-endian AArch64 ELF header predicate.
+
+## Development
+
+```sh
+nix develop --command make check
+nix develop --command make audit
+nix build
+```

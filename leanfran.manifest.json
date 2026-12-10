@@ -1,0 +1,20 @@
+{
+  "format": "leanfran-manifest",
+  "version": 1,
+  "languages": {
+    "rust": {
+      "compiler": "8/4.35.0",
+      "require": [],
+      "inputs": "",
+      "blocks": [
+        {
+          "name": "cli2web::policy::model",
+          "source": "src/policy.rs",
+          "hash": "ac5ff6b71c58c4f9aa2427da4440f6661aa9b7dd6f8d5570aad2803d6bec245b",
+          "files": [".leanfran/rust/cache/ac5ff6b71c58c4f9aa2427da4440f6661aa9b7dd6f8d5570aad2803d6bec245b.rs"]
+        }
+      ],
+      "files": []
+    }
+  }
+}

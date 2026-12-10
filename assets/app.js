@@ -334,7 +334,7 @@ async function bootVm() {
 
   const baseOpts = {
     kernel: kernelUrl,
-    memoryMiB: cfg.memoryMiB || 256,
+    memoryMiB: cfg.memoryMib || 256,
     consoleSize: { cols: Math.max(term.cols || 80, 20), rows: Math.max(term.rows || 24, 8) },
     onProgress: (p) => {
       if (myBootId !== state.bootId) return;

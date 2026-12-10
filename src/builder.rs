@@ -74,21 +74,43 @@ pub fn validate_aarch64_elf(path: &Path) -> Result<bool> {
     let mut is_static = true;
     if e_phoff > 0 && e_phentsize >= 4 && e_phnum > 0 {
         let data = fs::read(path)?;
-        let ph_start = e_phoff as usize;
-        for i in 0..e_phnum {
-            let off = ph_start + i * e_phentsize;
-            if off + 4 <= data.len() {
-                let p_type = u32::from_le_bytes(data[off..off + 4].try_into().unwrap());
-                // PT_INTERP == 3 indicates a dynamically linked ELF binary.
-                if p_type == 3 {
-                    is_static = false;
+        if let Ok(ph_start) = usize::try_from(e_phoff) {
+            for i in 0..e_phnum {
+                let Some(off) = i
+                    .checked_mul(e_phentsize)
+                    .and_then(|delta| ph_start.checked_add(delta))
+                else {
                     break;
+                };
+                let Some(end) = off.checked_add(4) else {
+                    break;
+                };
+                if let Some(slice) = data.get(off..end) {
+                    let p_type = u32::from_le_bytes(slice.try_into().unwrap());
+                    // PT_INTERP == 3 indicates a dynamically linked ELF binary.
+                    if p_type == 3 {
+                        is_static = false;
+                        break;
+                    }
                 }
             }
         }
     }
 
     Ok(is_static)
+}
+
+fn validate_bin_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name == "."
+        || name == ".."
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+    {
+        bail!("invalid binary name (must be a single filename without path separators): {name:?}");
+    }
+    Ok(())
 }
 
 pub fn resolve_or_build_binary(
@@ -112,6 +134,7 @@ pub fn resolve_or_build_binary(
             .ok_or_else(|| {
                 anyhow::anyhow!("cannot determine binary name for {}", path.display())
             })?;
+        validate_bin_name(&name)?;
         return Ok(ResolvedBinary {
             path: path.to_path_buf(),
             name,
@@ -289,6 +312,7 @@ pub fn stage_demo_tree(
     fs::create_dir_all(&bin_dir)?;
     fs::create_dir_all(&work_dir)?;
 
+    validate_bin_name(&primary_bin.name)?;
     let dst_primary = bin_dir.join(&primary_bin.name);
     fs::copy(&primary_bin.path, &dst_primary).with_context(|| {
         format!(
@@ -377,5 +401,43 @@ mod tests {
         let p_bad = dir.path().join("bad_x86");
         fs::write(&p_bad, &x86).unwrap();
         assert!(validate_aarch64_elf(&p_bad).is_err());
+    }
+
+    #[test]
+    fn validate_elf_rejects_huge_phoff_without_panic() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut crafted = vec![0u8; 64];
+        crafted[0..4].copy_from_slice(b"\x7fELF");
+        crafted[4] = 2; // 64-bit
+        crafted[5] = 1; // little endian
+        crafted[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        crafted[32..40].copy_from_slice(&0xFFFF_FFFF_FFFF_FFFEu64.to_le_bytes()); // e_phoff
+        crafted[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        crafted[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        let path = dir.path().join("huge_phoff");
+        fs::write(&path, &crafted).unwrap();
+        assert!(validate_aarch64_elf(&path).unwrap());
+    }
+
+    #[test]
+    fn bin_name_rejects_path_components() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut aarch64 = vec![0u8; 64];
+        aarch64[0..4].copy_from_slice(b"\x7fELF");
+        aarch64[4] = 2;
+        aarch64[5] = 1;
+        aarch64[18..20].copy_from_slice(&183u16.to_le_bytes());
+        let bin = dir.path().join("tool");
+        fs::write(&bin, &aarch64).unwrap();
+
+        for bad in ["../x", "/tmp/x", "", ".", "..", "a/b", "a\0b"] {
+            assert!(
+                resolve_or_build_binary(Some(&bin), None, Some(bad)).is_err(),
+                "expected error for bin_name={bad:?}"
+            );
+        }
+
+        let ok = resolve_or_build_binary(Some(&bin), None, Some("my-tool")).unwrap();
+        assert_eq!(ok.name, "my-tool");
     }
 }

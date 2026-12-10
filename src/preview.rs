@@ -1,3 +1,4 @@
+use crate::disk::BuiltDiskFormat;
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
@@ -20,12 +21,20 @@ fn xml_escape(s: &str) -> String {
         .replace('\'', "&apos;")
 }
 
+fn markdown_alt_escape(s: &str) -> String {
+    s.replace('\\', "\\\\")
+        .replace('[', "\\[")
+        .replace(']', "\\]")
+}
+
 pub struct PreviewConfig<'a> {
     pub title: &'a str,
     pub description: &'a str,
     pub command: &'a str,
     pub demo_url: Option<&'a str>,
     pub sample_files: &'a [String],
+    pub disk_format: BuiltDiskFormat,
+    pub include_coi: bool,
 }
 
 pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> Result<()> {
@@ -138,13 +147,27 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
         "./dist/preview.svg".to_string()
     };
 
+    let title_md = markdown_alt_escape(cfg.title);
+    let title_html = xml_escape(cfg.title);
+    let disk_note = match cfg.disk_format {
+        BuiltDiskFormat::Ext4 => "`demo.ext4` is fetched lazily with HTTP Range requests",
+        BuiltDiskFormat::Tar => "`demo.tar` is extracted into guest tmpfs",
+    };
+    let deploy_note = if cfg.include_coi {
+        format!(
+            "No backend server is required; {disk_note} and `coi-serviceworker.min.js` enables cross-origin isolation automatically."
+        )
+    } else {
+        format!("No backend server is required; {disk_note}.")
+    };
+
     let snippet = format!(
         r#"# GitHub README Snippet
 
 Paste this single line into your project's `README.md`:
 
 ```markdown
-[![Try {title} live in your browser]({preview_rel})]({demo_url})
+[![Try {title_md} live in your browser]({preview_rel})]({demo_url})
 ```
 
 Or with a centered preview card and launch link:
@@ -152,7 +175,7 @@ Or with a centered preview card and launch link:
 ```html
 <p align="center">
   <a href="{demo_url}">
-    <img src="{preview_rel}" alt="Try {title} live in your browser" width="720" />
+    <img src="{preview_rel}" alt="Try {title_html} live in your browser" width="720" />
   </a>
   <br />
   <a href="{demo_url}"><strong>▶ Launch Interactive Browser Demo</strong></a>
@@ -163,11 +186,13 @@ Or with a centered preview card and launch link:
 ## Deploy to GitHub Pages
 
 Upload the contents of this output directory to your `gh-pages` branch (or deploy with GitHub Actions `actions/deploy-pages`), then enable GitHub Pages in **Settings -> Pages**.
-No backend server is required; `demo.ext4` is fetched lazily with HTTP Range requests and `coi-serviceworker.min.js` enables cross-origin isolation automatically.
+{deploy_note}
 "#,
-        title = cfg.title,
+        title_md = title_md,
+        title_html = title_html,
         preview_rel = preview_rel,
         demo_url = demo_url,
+        deploy_note = deploy_note,
     );
 
     fs::write(out_dir.join("README-SNIPPET.md"), snippet).context("write README-SNIPPET.md")?;
@@ -183,5 +208,36 @@ mod tests {
         assert_eq!(truncate_chars("hello", 10), "hello");
         assert_eq!(truncate_chars("abcdefghij", 7), "abcd...");
         assert_eq!(truncate_chars("あいうえおかき", 5), "あい...");
+    }
+
+    #[test]
+    fn snippet_escapes_title_and_matches_options() {
+        let dir = tempfile::tempdir().unwrap();
+        generate_preview_and_snippet(
+            &PreviewConfig {
+                title: r#"a"b]c"#,
+                description: "desc",
+                command: "demo",
+                demo_url: Some("https://example.com/demo/"),
+                sample_files: &[],
+                disk_format: BuiltDiskFormat::Tar,
+                include_coi: false,
+            },
+            dir.path(),
+        )
+        .unwrap();
+
+        let snippet = fs::read_to_string(dir.path().join("README-SNIPPET.md")).unwrap();
+        assert!(
+            snippet.contains(r#"alt="Try a&quot;b]c live in your browser""#),
+            "{snippet}"
+        );
+        assert!(
+            snippet.contains(r#"[![Try a"b\]c live in your browser]"#),
+            "{snippet}"
+        );
+        assert!(!snippet.contains("demo.ext4"), "{snippet}");
+        assert!(!snippet.contains("coi-serviceworker"), "{snippet}");
+        assert!(snippet.contains("demo.tar"), "{snippet}");
     }
 }

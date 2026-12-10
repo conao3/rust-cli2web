@@ -463,6 +463,8 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
             command: &command,
             demo_url: args.url.as_deref(),
             sample_files: &sample_files,
+            disk_format: built_disk.format,
+            include_coi,
         },
         &args.out,
     )?;
@@ -541,6 +543,71 @@ fn main() -> ExitCode {
                 eprintln!("error: {err:#}");
             }
             ExitCode::from(nat_to_u64(&policy_model::domain_exit_code()) as u8)
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn extract_dotted_keys(src: &str, prefix: &str) -> Vec<String> {
+        let mut keys = Vec::new();
+        let mut rest = src;
+        while let Some(idx) = rest.find(prefix) {
+            let after = &rest[idx + prefix.len()..];
+            let key: String = after
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '.')
+                .collect();
+            if !key.is_empty() && !keys.contains(&key) {
+                keys.push(key);
+            }
+            rest = after;
+        }
+        keys
+    }
+
+    #[test]
+    fn demo_config_keys_match_app_js() {
+        let cfg = DemoConfig {
+            title: "demo".to_string(),
+            description: "desc".to_string(),
+            command: "demo".to_string(),
+            after_exit: "shell".to_string(),
+            worker_mode: "auto".to_string(),
+            coi_enabled: true,
+            memory_mib: 512,
+            cpus: 2,
+            repo_url: Some("https://example.com/repo".to_string()),
+            disk: DiskConfig {
+                format: "tar".to_string(),
+                url: "./demo.tar".to_string(),
+                size_bytes: 1024,
+            },
+        };
+        let json = serde_json::to_value(&cfg).unwrap();
+
+        let mut refs = extract_dotted_keys(APP_JS_TEMPLATE, "cfg.");
+        refs.extend(extract_dotted_keys(APP_JS_TEMPLATE, "state.config."));
+        assert!(refs.contains(&"memoryMib".to_string()), "{refs:?}");
+        assert!(refs.contains(&"workerMode".to_string()), "{refs:?}");
+        assert!(refs.contains(&"afterExit".to_string()), "{refs:?}");
+        assert!(refs.contains(&"cpus".to_string()), "{refs:?}");
+        assert!(refs.contains(&"disk.url".to_string()), "{refs:?}");
+        assert!(refs.contains(&"disk.format".to_string()), "{refs:?}");
+        assert!(refs.contains(&"repoUrl".to_string()), "{refs:?}");
+        assert!(refs.contains(&"command".to_string()), "{refs:?}");
+
+        for path in refs {
+            let mut cur = &json;
+            for part in path.split('.') {
+                cur = cur.get(part).unwrap_or_else(|| {
+                    panic!(
+                        "app.js references `{path}` which is missing from DemoConfig JSON: {json}"
+                    )
+                });
+            }
         }
     }
 }

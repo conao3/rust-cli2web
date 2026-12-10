@@ -56,7 +56,7 @@
 
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "cli2web";
-            version = "0.1.0";
+            version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
             src = pkgs.lib.cleanSource ./.;
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [

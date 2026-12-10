@@ -3,7 +3,7 @@ name = "demo-tui"
 version = "0.1.0"
 edition = "2024"
 description = "Sample interactive TUI & CLI tool for cli2web browser demos"
-license = "MIT OR Apache-2.0"
+license = "Apache-2.0"
 
 [dependencies]
 crossterm = "0.29"

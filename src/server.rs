@@ -4,7 +4,14 @@ use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
+use std::time::Duration;
+
+const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_HEADER_BYTES: usize = 16 * 1024;
+const MAX_HEADER_COUNT: usize = 100;
+const MAX_CONCURRENT_CONNECTIONS: usize = 64;
 
 pub struct ServeOptions {
     pub dir: PathBuf,
@@ -56,21 +63,73 @@ fn percent_decode(input: &str) -> String {
     String::from_utf8_lossy(&out).into_owned()
 }
 
-fn parse_range(header: &str, total: u64) -> Option<(u64, u64)> {
-    let spec = header.trim().strip_prefix("bytes=")?;
-    let first = spec.split(',').next()?.trim();
-    let (start_s, end_s) = first.split_once('-')?;
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RangeResult {
+    Ignore,
+    Unsatisfiable,
+    Range(u64, u64),
+}
+
+fn parse_range(header: &str, total: u64) -> RangeResult {
+    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+        return RangeResult::Ignore;
+    };
+    let Some(first) = spec.split(',').next().map(str::trim) else {
+        return RangeResult::Ignore;
+    };
+    let Some((start_s, end_s)) = first.split_once('-') else {
+        return RangeResult::Ignore;
+    };
     let (has_start, start_val) = if start_s.is_empty() {
         (false, 0)
     } else {
-        (true, start_s.parse::<u64>().ok()?)
+        match start_s.parse::<u64>() {
+            Ok(v) => (true, v),
+            Err(_) => return RangeResult::Ignore,
+        }
     };
     let (has_end, end_val) = if end_s.is_empty() {
         (false, 0)
     } else {
-        (true, end_s.parse::<u64>().ok()?)
+        match end_s.parse::<u64>() {
+            Ok(v) => (true, v),
+            Err(_) => return RangeResult::Ignore,
+        }
     };
-    crate::policy::resolve_byte_range(has_start, start_val, has_end, end_val, total)
+    if !has_start && !has_end {
+        return RangeResult::Ignore;
+    }
+    match crate::policy::resolve_byte_range(has_start, start_val, has_end, end_val, total) {
+        Some((start, end)) => RangeResult::Range(start, end),
+        None => RangeResult::Unsatisfiable,
+    }
+}
+
+enum LineRead {
+    Eof,
+    Line(String),
+    TooLarge,
+}
+
+fn read_line_limited<R: BufRead>(
+    reader: &mut R,
+    remaining: &mut usize,
+) -> std::io::Result<LineRead> {
+    if *remaining == 0 {
+        return Ok(LineRead::TooLarge);
+    }
+    let cap = *remaining;
+    let mut buf = Vec::new();
+    let mut limited = reader.take((cap as u64) + 1);
+    let n = limited.read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(LineRead::Eof);
+    }
+    if buf.len() > cap {
+        return Ok(LineRead::TooLarge);
+    }
+    *remaining -= buf.len();
+    Ok(LineRead::Line(String::from_utf8_lossy(&buf).into_owned()))
 }
 
 fn write_simple_response(
@@ -92,26 +151,60 @@ fn write_simple_response(
 }
 
 fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Result<()> {
+    stream.set_read_timeout(Some(READ_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
-    let mut req_line = String::new();
-    if reader.read_line(&mut req_line)? == 0 {
-        return Ok(());
-    }
+    let mut remaining = MAX_HEADER_BYTES;
+    let req_line = match read_line_limited(&mut reader, &mut remaining)? {
+        LineRead::Eof => return Ok(()),
+        LineRead::TooLarge => {
+            write_simple_response(
+                &mut stream,
+                "431 Request Header Fields Too Large",
+                "Request Header Fields Too Large\n",
+                coi_headers,
+            )?;
+            return Ok(());
+        }
+        LineRead::Line(line) => line,
+    };
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("");
     let raw_target = parts.next().unwrap_or("/");
 
+    let mut header_count = 0usize;
     let mut range_header: Option<String> = None;
     loop {
-        let mut line = String::new();
-        let n = reader.read_line(&mut line)?;
-        if n == 0 || line == "\r\n" || line == "\n" {
-            break;
-        }
-        if let Some((k, v)) = line.split_once(':')
-            && k.eq_ignore_ascii_case("range")
-        {
-            range_header = Some(v.trim().to_string());
+        match read_line_limited(&mut reader, &mut remaining)? {
+            LineRead::Eof => break,
+            LineRead::TooLarge => {
+                write_simple_response(
+                    &mut stream,
+                    "431 Request Header Fields Too Large",
+                    "Request Header Fields Too Large\n",
+                    coi_headers,
+                )?;
+                return Ok(());
+            }
+            LineRead::Line(line) => {
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+                header_count += 1;
+                if header_count > MAX_HEADER_COUNT {
+                    write_simple_response(
+                        &mut stream,
+                        "431 Request Header Fields Too Large",
+                        "Request Header Fields Too Large\n",
+                        coi_headers,
+                    )?;
+                    return Ok(());
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.eq_ignore_ascii_case("range")
+                {
+                    range_header = Some(v.trim().to_string());
+                }
+            }
         }
     }
 
@@ -157,7 +250,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
 
     if let Some(ref rh) = range_header {
         match parse_range(rh, total) {
-            Some((start, end)) => {
+            RangeResult::Range(start, end) => {
                 let len = end - start + 1;
                 eprintln!("[http] 206 {method} {path_only} ({start}-{end}/{total})");
                 let header = format!(
@@ -178,7 +271,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 }
                 return Ok(());
             }
-            None => {
+            RangeResult::Unsatisfiable => {
                 let header = format!(
                     "HTTP/1.1 416 Range Not Satisfiable\r\n\
                      Content-Range: bytes */{total}\r\n\
@@ -189,6 +282,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 stream.write_all(header.as_bytes())?;
                 return Ok(());
             }
+            RangeResult::Ignore => {}
         }
     }
 
@@ -209,31 +303,44 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     Ok(())
 }
 
-pub fn serve(opts: ServeOptions) -> Result<()> {
-    let root = Arc::new(
-        opts.dir
-            .canonicalize()
-            .with_context(|| format!("directory not found: {}", opts.dir.display()))?,
-    );
-    let addr = format!("{}:{}", opts.host, opts.port);
-    let listener = TcpListener::bind(&addr).with_context(|| format!("bind {addr}"))?;
-    let local_addr = listener.local_addr()?;
+struct ConnectionGuard {
+    active: Arc<AtomicUsize>,
+}
 
-    let startup = serde_json::json!({
-        "Url": format!("http://{local_addr}"),
-        "Directory": root.display().to_string(),
-        "RangeEnabled": true,
-        "ServerCoiHeaders": opts.coi_headers,
-    });
-    println!("{startup}");
+impl Drop for ConnectionGuard {
+    fn drop(&mut self) {
+        self.active.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Result<()> {
+    let root = Arc::new(
+        root.canonicalize()
+            .with_context(|| format!("directory not found: {}", root.display()))?,
+    );
+    let active = Arc::new(AtomicUsize::new(0));
 
     for stream in listener.incoming() {
         match stream {
-            Ok(stream) => {
+            Ok(mut stream) => {
+                let prev = active.fetch_add(1, Ordering::Relaxed);
+                if prev >= MAX_CONCURRENT_CONNECTIONS {
+                    active.fetch_sub(1, Ordering::Relaxed);
+                    let _ = write_simple_response(
+                        &mut stream,
+                        "503 Service Unavailable",
+                        "Service Unavailable\n",
+                        coi_headers,
+                    );
+                    continue;
+                }
+                let guard = ConnectionGuard {
+                    active: Arc::clone(&active),
+                };
                 let root = Arc::clone(&root);
-                let coi = opts.coi_headers;
                 thread::spawn(move || {
-                    if let Err(err) = handle_client(stream, &root, coi) {
+                    let _guard = guard;
+                    if let Err(err) = handle_client(stream, &root, coi_headers) {
                         let _ = err;
                     }
                 });
@@ -246,18 +353,64 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     Ok(())
 }
 
+pub fn serve(opts: ServeOptions) -> Result<()> {
+    let root = opts
+        .dir
+        .canonicalize()
+        .with_context(|| format!("directory not found: {}", opts.dir.display()))?;
+    let addr = format!("{}:{}", opts.host, opts.port);
+    let listener = TcpListener::bind(&addr).with_context(|| format!("bind {addr}"))?;
+    let local_addr = listener.local_addr()?;
+
+    let startup = serde_json::json!({
+        "Url": format!("http://{local_addr}"),
+        "Directory": root.display().to_string(),
+        "RangeEnabled": true,
+        "ServerCoiHeaders": opts.coi_headers,
+    });
+    println!("{startup}");
+
+    serve_on(listener, root, opts.coi_headers)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn parse_range_variants() {
-        assert_eq!(parse_range("bytes=0-1023", 4096), Some((0, 1023)));
-        assert_eq!(parse_range("bytes=1024-", 4096), Some((1024, 4095)));
-        assert_eq!(parse_range("bytes=-512", 4096), Some((3584, 4095)));
-        assert_eq!(parse_range("bytes=0-99999", 4096), Some((0, 4095)));
-        assert_eq!(parse_range("bytes=4096-5000", 4096), None);
-        assert_eq!(parse_range("bytes=100-50", 4096), None);
+        assert_eq!(
+            parse_range("bytes=0-1023", 4096),
+            RangeResult::Range(0, 1023)
+        );
+        assert_eq!(
+            parse_range("bytes=1024-", 4096),
+            RangeResult::Range(1024, 4095)
+        );
+        assert_eq!(
+            parse_range("bytes=-512", 4096),
+            RangeResult::Range(3584, 4095)
+        );
+        assert_eq!(
+            parse_range("bytes=0-99999", 4096),
+            RangeResult::Range(0, 4095)
+        );
+        assert_eq!(
+            parse_range("bytes=4096-5000", 4096),
+            RangeResult::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range("bytes=100-50", 4096),
+            RangeResult::Unsatisfiable
+        );
+    }
+
+    #[test]
+    fn parse_range_ignores_invalid() {
+        assert_eq!(parse_range("items=0-1", 4096), RangeResult::Ignore);
+        assert_eq!(parse_range("bytes=abc", 4096), RangeResult::Ignore);
+        assert_eq!(parse_range("bytes=a-b", 4096), RangeResult::Ignore);
+        assert_eq!(parse_range("bytes=-", 4096), RangeResult::Ignore);
     }
 
     #[test]

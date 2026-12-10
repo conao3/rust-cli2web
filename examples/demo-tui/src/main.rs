@@ -74,7 +74,7 @@ fn main() -> io::Result<()> {
         return Ok(());
     }
     if args.iter().any(|a| a == "--help" || a == "-h") {
-        println!("demo-tui — interactive ratatui TUI & Linux subprocess demo for cli2web");
+        println!("demo-tui: interactive ratatui TUI & Linux subprocess demo for cli2web");
         println!();
         println!("Usage:");
         println!("  demo-tui           Launch the interactive TUI");

@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>{{TITLE}} — Browser Demo</title>
+  <title>{{TITLE}} - Browser Demo</title>
   <meta name="description" content="{{DESCRIPTION}}" />
   {{COI_SCRIPT}}
   <link rel="stylesheet" href="./vendor/xterm/xterm.css" />
@@ -13,56 +13,56 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <div class="window-dots" aria-hidden="true">
-          <span class="dot dot-red"></span>
-          <span class="dot dot-yellow"></span>
-          <span class="dot dot-green"></span>
-        </div>
         <h1 id="demo-title" class="title">{{TITLE}}</h1>
         <span id="demo-desc" class="subtitle">{{DESCRIPTION}}</span>
       </div>
       <div class="controls">
-        <span id="status-pill" class="status-pill status-booting" role="status">
-          <span class="status-dot"></span>
-          <span id="status-text">Initializing…</span>
+        <span id="status-pill" class="status-pill status-booting" role="status" aria-live="off">
+          <span class="status-dot" aria-hidden="true"></span>
+          <span id="status-text" class="status-text">Starting...</span>
         </span>
-        <button id="btn-run" class="btn btn-primary" type="button" disabled title="Re-run the default demo command">
-          ▶ Run
+        <button id="btn-run" class="btn" type="button" disabled title="Restart the demo command">
+          <span aria-hidden="true">▶</span> Restart demo
         </button>
         <button id="btn-shell" class="btn" type="button" disabled title="Open an interactive Linux shell in /demo/work">
-          $_ Shell
+          <span aria-hidden="true">$_</span> Shell
         </button>
-        <button id="btn-reset" class="btn btn-danger" type="button" disabled title="Reboot Linux VM and reset all changes">
-          ↺ Reset
+        <button id="btn-reset" class="btn btn-danger" type="button" disabled title="Reboot Linux VM and clear all changes">
+          <span aria-hidden="true">↺</span> Reset VM
         </button>
         <a id="repo-link" class="btn btn-link hidden" target="_blank" rel="noopener noreferrer">
-          GitHub ↗
+          GitHub <span aria-hidden="true">↗</span>
         </a>
       </div>
     </header>
 
     <main class="stage">
       <div id="error-banner" class="error-banner hidden" role="alert"></div>
-      <div id="terminal-wrap" class="terminal-wrap">
+      <div
+        id="terminal-wrap"
+        class="terminal-wrap"
+        role="group"
+        aria-label="Interactive Linux terminal. Press Ctrl+Shift+Escape to move focus to the toolbar."
+      >
+        <div id="boot-overlay" class="boot-overlay" aria-hidden="true">
+          <div class="boot-card">
+            <div class="spinner"></div>
+            <div id="boot-overlay-text" class="boot-overlay-text">Starting Linux in WebAssembly...</div>
+          </div>
+        </div>
         <div id="terminal"></div>
       </div>
     </main>
 
     <footer class="footer">
-      <div class="footer-left">
-        <span>Real Linux 7.x (aarch64) in WebAssembly</span>
-        <span class="sep">·</span>
-        <span id="runtime-meta">Booting…</span>
-      </div>
-      <div class="footer-right">
-        <span>Powered by <a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener noreferrer">unkernel</a> (GPL-2.0)</span>
-        <span class="sep">·</span>
-        <a href="./THIRD-PARTY.md" target="_blank" rel="noopener noreferrer">Third-Party Licenses</a>
-        <span class="sep">·</span>
-        <a href="./licenses/GPL-2.0.txt" target="_blank" rel="noopener noreferrer">GPL-2.0</a>
-        <span class="sep">·</span>
-        <span>Built with <a href="https://github.com/conao3/rust-cli2web" target="_blank" rel="noopener noreferrer">cli2web</a></span>
-      </div>
+      <span>
+        Powered by <a href="https://github.com/pithings/unkernel" target="_blank" rel="noopener noreferrer">unkernel</a>
+        (<a href="./licenses/GPL-2.0.txt" target="_blank" rel="noopener noreferrer">GPL-2.0</a>)
+      </span>
+      <span class="sep" aria-hidden="true">·</span>
+      <a href="./THIRD-PARTY.md" target="_blank" rel="noopener noreferrer">Third-Party Licenses</a>
+      <span class="sep" aria-hidden="true">·</span>
+      <span>Built with <a href="https://github.com/conao3/rust-cli2web" target="_blank" rel="noopener noreferrer">cli2web</a></span>
     </footer>
   </div>
 

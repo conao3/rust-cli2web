@@ -4,9 +4,22 @@ version = "0.1.0"
 edition = "2024"
 description = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel (Linux on WebAssembly)"
 license = "Apache-2.0"
+homepage = "https://conao3.github.io/rust-cli2web/"
 repository = "https://github.com/conao3/rust-cli2web"
+readme = "README.md"
 keywords = ["cli", "tui", "wasm", "unkernel", "github-pages"]
 categories = ["command-line-utilities", "development-tools", "web-programming"]
+exclude = [
+    "audit/",
+    "docs/",
+    "examples/",
+    ".githooks/",
+    ".github/",
+    "flake.nix",
+    "flake.lock",
+    "Makefile",
+    "rustfmt.toml",
+]
 
 [dependencies]
 anyhow = "1"

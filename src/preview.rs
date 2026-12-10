@@ -2,6 +2,16 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
 
+fn truncate_chars(s: &str, max_chars: usize) -> String {
+    let count = s.chars().count();
+    if count <= max_chars {
+        return s.to_owned();
+    }
+    let keep = max_chars.saturating_sub(3);
+    let prefix: String = s.chars().take(keep).collect();
+    format!("{prefix}...")
+}
+
 fn xml_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -19,16 +29,17 @@ pub struct PreviewConfig<'a> {
 }
 
 pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> Result<()> {
-    let title = xml_escape(cfg.title);
-    let desc = xml_escape(if cfg.description.is_empty() {
-        "Interactive Linux terminal demo running directly in your browser"
+    let title_short = truncate_chars(cfg.title, 42);
+    let desc_raw = if cfg.description.is_empty() {
+        "Interactive Linux terminal demo running in your browser"
     } else {
         cfg.description
-    });
-    let cmd = xml_escape(cfg.command);
+    };
+    let desc_short = truncate_chars(desc_raw, 64);
+    let cmd_short = truncate_chars(cfg.command, 50);
 
-    let files_line = if cfg.sample_files.is_empty() {
-        "README.txt  (ready in /demo/work)".to_string()
+    let files_raw = if cfg.sample_files.is_empty() {
+        "README.txt".to_string()
     } else {
         let shown: Vec<&str> = cfg
             .sample_files
@@ -40,8 +51,14 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
         if cfg.sample_files.len() > 4 {
             s.push_str(&format!("   (+{} more)", cfg.sample_files.len() - 4));
         }
-        xml_escape(&s)
+        s
     };
+    let files_short = truncate_chars(&files_raw, 60);
+
+    let title = xml_escape(&title_short);
+    let desc = xml_escape(&desc_short);
+    let cmd = xml_escape(&cmd_short);
+    let files_line = xml_escape(&files_short);
 
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="880" height="460" viewBox="0 0 880 460" role="img" aria-label="{title} live browser terminal demo">
@@ -50,12 +67,12 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
       <stop offset="0%" stop-color="#0d1117"/>
       <stop offset="100%" stop-color="#161b22"/>
     </linearGradient>
-    <linearGradient id="play-grad" x1="0" y1="0" x2="1" y2="1">
+    <linearGradient id="cta-grad" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0%" stop-color="#2ea043"/>
       <stop offset="100%" stop-color="#238636"/>
     </linearGradient>
     <filter id="shadow" x="-10%" y="-10%" width="120%" height="120%">
-      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000000" flood-opacity="0.5"/>
+      <feDropShadow dx="0" dy="10" stdDeviation="16" flood-color="#000000" flood-opacity="0.55"/>
     </filter>
   </defs>
 
@@ -63,56 +80,49 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
   <rect x="8" y="8" width="864" height="444" rx="14" fill="url(#bg-grad)" stroke="#30363d" stroke-width="1.5"/>
 
   <!-- Window top bar -->
-  <rect x="8" y="8" width="864" height="44" rx="14" fill="#1c2128"/>
-  <rect x="8" y="38" width="864" height="14" fill="#1c2128"/>
-  <line x1="8" y1="52" x2="872" y2="52" stroke="#30363d" stroke-width="1"/>
+  <rect x="8" y="8" width="864" height="48" rx="14" fill="#1c2128"/>
+  <rect x="8" y="40" width="864" height="16" fill="#1c2128"/>
+  <line x1="8" y1="56" x2="872" y2="56" stroke="#30363d" stroke-width="1"/>
 
-  <!-- Traffic light dots -->
-  <circle cx="34" cy="30" r="6" fill="#ff5f56"/>
-  <circle cx="54" cy="30" r="6" fill="#ffbd2e"/>
-  <circle cx="74" cy="30" r="6" fill="#27c93f"/>
+  <!-- Window chrome dots -->
+  <circle cx="34" cy="32" r="6" fill="#ff5f56"/>
+  <circle cx="54" cy="32" r="6" fill="#ffbd2e"/>
+  <circle cx="74" cy="32" r="6" fill="#27c93f"/>
 
   <!-- Window title -->
-  <text x="440" y="35" text-anchor="middle" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14" font-weight="600">{title} — Interactive Browser Demo</text>
-
-  <!-- Badge pill top right -->
-  <rect x="676" y="18" width="180" height="24" rx="12" fill="#21262d" stroke="#30363d" stroke-width="1"/>
-  <circle cx="692" cy="30" r="4" fill="#3fb950"/>
-  <text x="703" y="34" fill="#8b949e" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="11">Linux 7.x · WebAssembly</text>
+  <text x="440" y="38" text-anchor="middle" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="16" font-weight="600">{title} - Interactive Browser Demo</text>
 
   <!-- Terminal body background -->
-  <rect x="24" y="68" width="832" height="330" rx="8" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
+  <rect x="24" y="72" width="832" height="328" rx="8" fill="#0b0f14" stroke="#21262d" stroke-width="1"/>
 
   <!-- Simulated terminal text -->
-  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="14">
-    <text x="44" y="102" fill="#6e7681"># {desc}</text>
-    <text x="44" y="132">
+  <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="17">
+    <text x="46" y="112" fill="#8b949e"># {desc}</text>
+    <text x="46" y="148">
       <tspan fill="#58a6ff">/demo/work</tspan>
       <tspan fill="#8b949e"> $ </tspan>
       <tspan fill="#e6edf3">ls</tspan>
     </text>
-    <text x="44" y="158" fill="#79c0ff">{files_line}</text>
-    <text x="44" y="194">
+    <text x="46" y="178" fill="#79c0ff">{files_line}</text>
+    <text x="46" y="218">
       <tspan fill="#58a6ff">/demo/work</tspan>
       <tspan fill="#8b949e"> $ </tspan>
       <tspan fill="#56d364" font-weight="600">{cmd}</tspan>
       <tspan fill="#58a6ff"> █</tspan>
     </text>
-    <text x="44" y="360" fill="#6e7681" font-size="12">Real PTY · fork/exec · Ctrl-C · Resize · Runs 100% client-side (0 server cost)</text>
   </g>
 
-  <!-- Centered Play overlay button -->
+  <!-- Centered Play CTA -->
   <g filter="url(#shadow)">
-    <rect x="255" y="218" width="370" height="84" rx="42" fill="#0d1117" fill-opacity="0.88" stroke="#3fb950" stroke-width="2"/>
-    <circle cx="303" cy="260" r="26" fill="url(#play-grad)"/>
-    <polygon points="296,247 296,273 317,260" fill="#ffffff"/>
-    <text x="344" y="255" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="17" font-weight="700">Try Live in Browser</text>
-    <text x="344" y="276" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Click to launch real Linux terminal</text>
+    <rect x="220" y="266" width="440" height="92" rx="46" fill="url(#cta-grad)" stroke="#56d364" stroke-width="1.5"/>
+    <circle cx="272" cy="312" r="28" fill="#ffffff" fill-opacity="0.16"/>
+    <polygon points="264,297 264,327 288,312" fill="#ffffff"/>
+    <text x="316" y="307" fill="#ffffff" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="22" font-weight="700">Try Live in Browser</text>
+    <text x="316" y="331" fill="#e6edf3" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14">Click to launch interactive Linux terminal</text>
   </g>
 
   <!-- Bottom caption -->
-  <text x="26" y="426" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="12">Powered by unkernel (Linux on WebAssembly) · Packaged with cli2web</text>
-  <text x="854" y="426" text-anchor="end" fill="#58a6ff" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12">$ {cmd}</text>
+  <text x="440" y="428" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14">Powered by unkernel (Linux on WebAssembly) · Packaged with cli2web</text>
 </svg>
 "##
     );
@@ -137,7 +147,7 @@ Paste this single line into your project's `README.md`:
 [![Try {title} live in your browser]({preview_rel})]({demo_url})
 ```
 
-Or with a compact badge + centered preview card:
+Or with a centered preview card and launch link:
 
 ```html
 <p align="center">
@@ -152,7 +162,7 @@ Or with a compact badge + centered preview card:
 
 ## Deploy to GitHub Pages
 
-Upload the contents of this output directory to your `gh-pages` branch (or `docs/` folder), then enable GitHub Pages in **Settings → Pages**.
+Upload the contents of this output directory to your `gh-pages` branch (or deploy with GitHub Actions `actions/deploy-pages`), then enable GitHub Pages in **Settings -> Pages**.
 No backend server is required; `demo.ext4` is fetched lazily with HTTP Range requests and `coi-serviceworker.min.js` enables cross-origin isolation automatically.
 "#,
         title = cfg.title,
@@ -162,4 +172,16 @@ No backend server is required; `demo.ext4` is fetched lazily with HTTP Range req
 
     fs::write(out_dir.join("README-SNIPPET.md"), snippet).context("write README-SNIPPET.md")?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn truncate_chars_respects_unicode_boundary() {
+        assert_eq!(truncate_chars("hello", 10), "hello");
+        assert_eq!(truncate_chars("abcdefghij", 7), "abcd...");
+        assert_eq!(truncate_chars("あいうえおかき", 5), "あい...");
+    }
 }

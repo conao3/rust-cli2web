@@ -35,7 +35,7 @@ pub fn write_licenses(assets: &ResolvedAssets, out_dir: &Path) -> Result<()> {
     );
 
     md.push_str(
-        "## 1. unkernel — Linux Kernel & Base Initramfs (`vendor/unkernel/unkernel.wasm`)\n\n",
+        "## 1. unkernel: Linux Kernel & Base Initramfs (`vendor/unkernel/unkernel.wasm`)\n\n",
     );
     md.push_str(&format!(
         "- **Package**: `unkernel@{}` (<https://github.com/pithings/unkernel>)\n",

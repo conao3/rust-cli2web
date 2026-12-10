@@ -4,17 +4,20 @@ import { checkSupport, createKernel } from "./vendor/unkernel/web.mjs";
 
 const statusPill = document.getElementById("status-pill");
 const statusText = document.getElementById("status-text");
-const runtimeMeta = document.getElementById("runtime-meta");
 const errorBanner = document.getElementById("error-banner");
+const bootOverlay = document.getElementById("boot-overlay");
+const bootOverlayText = document.getElementById("boot-overlay-text");
 const btnRun = document.getElementById("btn-run");
 const btnShell = document.getElementById("btn-shell");
 const btnReset = document.getElementById("btn-reset");
 const repoLink = document.getElementById("repo-link");
 const termContainer = document.getElementById("terminal");
 
+const narrowQuery = window.matchMedia("(max-width: 720px)");
+
 const term = new Terminal({
   cursorBlink: true,
-  fontSize: 14,
+  fontSize: narrowQuery.matches ? 11 : 14,
   lineHeight: 1.25,
   fontFamily:
     '"JetBrains Mono", "Fira Code", "SFMono-Regular", Menlo, Monaco, Consolas, "Liberation Mono", monospace',
@@ -49,12 +52,23 @@ term.loadAddon(fitAddon);
 term.open(termContainer);
 fitAddon.fit();
 
+// Allow keyboard users to escape xterm focus trap with Ctrl+Shift+Escape.
+term.attachCustomKeyEventHandler((ev) => {
+  if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.key === "Escape") {
+    btnRun.focus();
+    return false;
+  }
+  return true;
+});
+
 const state = {
   config: null,
   vm: null,
   pty: null,
   ptyReader: null,
   bootId: 0,
+  sessionId: 0,
+  spawning: false,
   status: "init",
   mode: "unknown",
   transport: "unknown",
@@ -69,16 +83,29 @@ const state = {
   tarBytesCache: null,
 };
 
-function setStatus(kind, text) {
+function setStatus(kind, text, announce = false) {
   state.status = kind;
   statusPill.className = `status-pill status-${kind}`;
+  statusPill.setAttribute("aria-live", announce ? "polite" : "off");
   statusText.textContent = text;
 }
 
+function setOverlay(visible, text) {
+  if (text !== undefined) {
+    bootOverlayText.textContent = text;
+  }
+  bootOverlay.classList.toggle("hidden", !visible);
+}
+
 function showError(msg) {
+  setOverlay(false);
   errorBanner.textContent = msg;
   errorBanner.classList.remove("hidden");
-  setStatus("error", "Error");
+  setStatus("error", "Error", true);
+  // Keep Reset VM enabled so visitors can recover without reloading the page.
+  btnRun.disabled = true;
+  btnShell.disabled = true;
+  btnReset.disabled = false;
 }
 
 function clearError() {
@@ -116,6 +143,10 @@ term.onData((data) => {
 
 let resizeTimer = null;
 function handleResize() {
+  const targetSize = narrowQuery.matches ? 11 : 14;
+  if (term.options.fontSize !== targetSize) {
+    term.options.fontSize = targetSize;
+  }
   fitAddon.fit();
   if (state.pty && term.cols > 0 && term.rows > 0) {
     try {
@@ -132,6 +163,7 @@ resizeObserver.observe(termContainer);
 window.addEventListener("resize", handleResize);
 
 async function closeActivePty() {
+  state.sessionId++;
   const reader = state.ptyReader;
   state.ptyReader = null;
   if (reader) {
@@ -177,57 +209,83 @@ function buildLauncherScript(cmd, afterExit) {
 }
 
 async function spawnTerminalSession(mode) {
-  if (!state.vm || !state.config) return;
-  await closeActivePty();
+  if (!state.vm || !state.config || state.spawning) return;
+  state.spawning = true;
+  setButtonsEnabled(false);
 
-  const cols = Math.max(term.cols || 80, 20);
-  const rows = Math.max(term.rows || 24, 8);
-  const env = {
-    PATH: "/demo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
-    HOME: "/demo/work",
-    TERM: "xterm-256color",
-    COLORTERM: "truecolor",
-    LANG: "C.UTF-8",
-    PS1: "\\[\\033[1;34m\\]\\w\\[\\033[0m\\] $ ",
-  };
+  try {
+    await closeActivePty();
+    const myBootId = state.bootId;
+    const mySessionId = state.sessionId;
 
-  let file = "/bin/sh";
-  let args = [];
-  if (mode === "demo") {
-    args = ["-c", buildLauncherScript(state.config.command, state.config.afterExit)];
-  } else {
-    args = ["-c", 'printf "\\033[90m[cli2web] Interactive Linux shell in /demo/work. Installed tools: /demo/bin\\033[0m\\r\\n"; exec /bin/sh'];
-  }
+    const cols = Math.max(term.cols || 80, 20);
+    const rows = Math.max(term.rows || 24, 8);
+    const env = {
+      PATH: "/demo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      HOME: "/demo/work",
+      TERM: "xterm-256color",
+      COLORTERM: "truecolor",
+      LANG: "C.UTF-8",
+      PS1: "\\[\\033[1;34m\\]\\w\\[\\033[0m\\] $ ",
+    };
 
-  const pty = await state.vm.spawn(file, args, {
-    cols,
-    rows,
-    cwd: "/demo/work",
-    user: "root",
-    env,
-  });
-  state.pty = pty;
+    const args =
+      mode === "demo"
+        ? ["-c", buildLauncherScript(state.config.command, state.config.afterExit)]
+        : [
+            "-c",
+            'printf "\\033[90m[cli2web] Interactive Linux shell in /demo/work. Installed tools: /demo/bin\\033[0m\\r\\n"; exec /bin/sh',
+          ];
 
-  const reader = pty.output.getReader();
-  state.ptyReader = reader;
-  const currentBootId = state.bootId;
-
-  (async () => {
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        if (currentBootId !== state.bootId) break;
-        if (value && value.length) {
-          term.write(value);
-        }
-      }
-    } catch {
-      // Closed on reset or switch
+    const pty = await state.vm.spawn("/bin/sh", args, {
+      cols,
+      rows,
+      cwd: "/demo/work",
+      user: "root",
+      env,
+    });
+    if (myBootId !== state.bootId || mySessionId !== state.sessionId) {
+      try {
+        await pty.close();
+      } catch {}
+      return;
     }
-  })();
 
-  term.focus();
+    state.pty = pty;
+    const reader = pty.output.getReader();
+    state.ptyReader = reader;
+
+    (async () => {
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            if (myBootId === state.bootId && mySessionId === state.sessionId) {
+              state.pty = null;
+              state.ptyReader = null;
+              term.write("\r\n\x1b[90m[session ended - click Restart demo or Shell]\x1b[0m\r\n");
+              setStatus("exited", "Exited", true);
+            }
+            break;
+          }
+          if (myBootId !== state.bootId || mySessionId !== state.sessionId) break;
+          if (value && value.length) {
+            term.write(value);
+          }
+        }
+      } catch {
+        // Closed on reset or session switch
+      }
+    })();
+
+    setStatus("running", "Ready", true);
+    term.focus();
+  } finally {
+    state.spawning = false;
+    if (state.vm && state.status !== "error") {
+      setButtonsEnabled(true);
+    }
+  }
 }
 
 async function loadTarPayload(url) {
@@ -248,8 +306,8 @@ async function bootVm() {
   await stopVm();
 
   term.reset();
-  term.writeln("\x1b[90m[cli2web] Booting Linux 7.x on WebAssembly (unkernel)…\x1b[0m");
-  setStatus("booting", "Checking browser…");
+  setOverlay(true, "Checking browser support...");
+  setStatus("booting", "Starting...");
 
   const support = await checkSupport();
   if (!support.ok) {
@@ -259,7 +317,6 @@ async function bootVm() {
         `Supported browsers: Chrome / Edge 137+, Firefox 153+, Safari 27+.\n\n` +
         `Details:\n${details}`
     );
-    term.writeln("\x1b[31m[cli2web] Browser check failed: WebAssembly JSPI is required.\x1b[0m");
     return;
   }
 
@@ -283,11 +340,14 @@ async function bootVm() {
       if (myBootId !== state.bootId) return;
       if (p.stage === "download" && p.total) {
         const pct = Math.min(100, Math.round((p.loaded / p.total) * 100));
-        setStatus("booting", `Loading kernel ${pct}%…`);
+        setOverlay(true, `Loading Linux kernel (${pct}%)...`);
+        setStatus("booting", `Loading ${pct}%`);
       } else if (p.stage === "compile") {
-        setStatus("booting", "Compiling WebAssembly…");
+        setOverlay(true, "Compiling WebAssembly...");
+        setStatus("booting", "Compiling...");
       } else if (p.stage === "boot") {
-        setStatus("booting", "Booting Linux…");
+        setOverlay(true, "Booting Linux...");
+        setStatus("booting", "Booting...");
       }
     },
     log: () => {},
@@ -303,7 +363,8 @@ async function bootVm() {
       },
     ];
   } else {
-    setStatus("booting", "Loading demo payload…");
+    setOverlay(true, "Loading demo files...");
+    setStatus("booting", "Loading...");
     const tarBytes = await loadTarPayload(diskUrl);
     baseOpts.mounts = {
       "/mnt/host": {
@@ -341,7 +402,8 @@ async function bootVm() {
   const tKernel = performance.now();
   state.metrics.kernelReadyMs = Math.round(tKernel - tStart);
 
-  setStatus("booting", "Mounting demo overlay…");
+  setOverlay(true, "Preparing workspace...");
+  setStatus("booting", "Mounting...");
 
   const mountCmd = isExt4
     ? [
@@ -371,6 +433,7 @@ async function bootVm() {
   state.metrics.mountReadyMs = Math.round(tMount - tStart);
 
   term.clear();
+  setOverlay(false);
   await spawnTerminalSession("demo");
 
   const tReady = performance.now();
@@ -386,22 +449,28 @@ async function bootVm() {
       ? `Worker + COI (${transport}, ${cpus} CPU)`
       : `Worker (${transport}, ${cpus} CPU)`
     : "Main thread (1 CPU)";
-
-  runtimeMeta.textContent = `${state.mode} · ${cfg.disk.format.toUpperCase()} overlay · ${state.metrics.totalBootMs} ms`;
-  setStatus("running", `Ready (${state.metrics.totalBootMs} ms)`);
-  setButtonsEnabled(true);
 }
 
 btnRun.addEventListener("click", async () => {
-  if (!state.vm) return;
-  term.clear();
-  await spawnTerminalSession("demo");
+  if (!state.vm || state.spawning) return;
+  try {
+    clearError();
+    term.clear();
+    await spawnTerminalSession("demo");
+  } catch (err) {
+    showError(String(err?.message || err));
+  }
 });
 
 btnShell.addEventListener("click", async () => {
-  if (!state.vm) return;
-  term.clear();
-  await spawnTerminalSession("shell");
+  if (!state.vm || state.spawning) return;
+  try {
+    clearError();
+    term.clear();
+    await spawnTerminalSession("shell");
+  } catch (err) {
+    showError(String(err?.message || err));
+  }
 });
 
 btnReset.addEventListener("click", async () => {
@@ -448,7 +517,7 @@ async function init() {
     const cfg = await resp.json();
     state.config = cfg;
 
-    document.title = `${cfg.title} — Browser Demo`;
+    document.title = `${cfg.title} - Browser Demo`;
     document.getElementById("demo-title").textContent = cfg.title;
     document.getElementById("demo-desc").textContent = cfg.description || "";
     if (cfg.repoUrl) {

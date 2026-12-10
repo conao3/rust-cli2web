@@ -13,6 +13,7 @@
 </p>
 
 <p align="center">
+  <a href="#live-demo">Live demo</a> |
   <a href="#quick-start">Quick start</a> |
   <a href="#cli">CLI</a> |
   <a href="#generated-bundle">Generated bundle</a> |
@@ -28,6 +29,22 @@ Shipping an interactive demo for a CLI or TUI tool normally requires hosting a c
 `cli2web` compiles or packages an unmodified `aarch64-unknown-linux-musl` binary and sample files into a static site powered by [pithings/unkernel](https://github.com/pithings/unkernel) (Linux 7.x on WebAssembly) plus a GitHub README preview card and Markdown snippet. Deploy the output directory to GitHub Pages for zero server cost, and visitors can launch a real Linux terminal (PTY, `fork/exec`, `Ctrl-C`, and `SIGWINCH` resize) in one click.
 
 The name `cli2web` pairs `cli` (command-line and terminal tools) with `2web` (to the web), describing the single-step conversion from a Linux CLI binary to a static web bundle.
+
+## Live demo
+
+Click the generated preview card below to launch `examples/demo-tui` (a `ratatui` TUI running on Linux 7.x in WebAssembly) directly on GitHub Pages:
+
+<p align="center">
+  <a href="https://conao3.github.io/rust-cli2web/">
+    <img src="docs/assets/preview-card.png" alt="Try demo-tui live in your browser" width="760">
+  </a>
+</p>
+
+Browser terminal UI running `demo-tui` inside xterm.js with sample data (`examples/demo-tui/samples/`, default dark theme):
+
+<p align="center">
+  <img src="docs/assets/demo-terminal.png" alt="cli2web generated browser terminal running demo-tui" width="840">
+</p>
 
 ## Quick start
 

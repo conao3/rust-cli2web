@@ -2,7 +2,7 @@
 
 This terminal is running a real **Linux 7.x kernel** compiled to WebAssembly
 via `pithings/unkernel`, executing an unmodified `aarch64-unknown-linux-musl`
-Rust binary right inside your browser tab — with $0 server cost!
+Rust binary right inside your browser tab, with $0 server cost!
 
 Try these actions:
 - Press `j` / `k` or Arrow keys to browse sample files in `/demo/work`

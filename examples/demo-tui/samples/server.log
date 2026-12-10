@@ -1,0 +1,5 @@
+2026-12-10T14:00:01Z INFO  boot     Linux 7.3-wasm (aarch64 userland) started
+2026-12-10T14:00:01Z INFO  disk     Mounted /dev/wda (ext4 via HTTP Range) -> /mnt/ro
+2026-12-10T14:00:01Z INFO  overlay  Mounted tmpfs upper layer -> /demo
+2026-12-10T14:00:01Z INFO  pty      Attached xterm.js to kwbox tty session
+2026-12-10T14:00:02Z WARN  demo     Changes in /demo/work stay in RAM; click Reset anytime

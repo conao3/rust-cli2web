@@ -1,0 +1,12 @@
+{
+  "tool": "demo-tui",
+  "target": "aarch64-unknown-linux-musl",
+  "runtime": "pithings/unkernel",
+  "hosting": "GitHub Pages (static, $0/month)",
+  "features": [
+    "Real Linux PTY",
+    "fork/exec subprocesses",
+    "Ctrl-C & SIGWINCH resize",
+    "HTTP Range ext4 + OverlayFS"
+  ]
+}

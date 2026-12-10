@@ -1,0 +1,7 @@
+/target
+/dist
+/.claude-dev
+/examples/demo-tui/target
+/examples/demo-tui/dist
+*.ext4
+*.tar

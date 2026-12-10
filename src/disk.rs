@@ -1,0 +1,181 @@
+use anyhow::{Context, Result, bail};
+use clap::ValueEnum;
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiskFormatArg {
+    Auto,
+    Ext4,
+    Tar,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltDiskFormat {
+    Ext4,
+    Tar,
+}
+
+impl BuiltDiskFormat {
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BuiltDiskFormat::Ext4 => "ext4",
+            BuiltDiskFormat::Tar => "tar",
+        }
+    }
+}
+
+pub struct BuiltDisk {
+    pub format: BuiltDiskFormat,
+    pub filename: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+
+fn has_mkfs_ext4() -> bool {
+    Command::new("mkfs.ext4")
+        .arg("-V")
+        .output()
+        .map(|o| o.status.success())
+        .unwrap_or(false)
+}
+
+fn dir_data_bytes(root: &Path) -> Result<(u64, u64)> {
+    let mut total_bytes = 0u64;
+    let mut entry_count = 0u64;
+    for entry in WalkDir::new(root) {
+        let entry = entry?;
+        entry_count += 1;
+        if entry.file_type().is_file() {
+            let len = entry.metadata()?.len();
+            // Round each file up to 4 KiB ext4 block granularity.
+            total_bytes += len.div_ceil(4096) * 4096;
+        }
+    }
+    Ok((total_bytes, entry_count))
+}
+
+fn run_mkfs_ext4(staging_dir: &Path, out_path: &Path, size_kib: u64) -> Result<std::process::Output> {
+    if out_path.exists() {
+        fs::remove_file(out_path).ok();
+    }
+    Command::new("mkfs.ext4")
+        .args([
+            "-q",
+            "-F",
+            "-L",
+            "cli2web",
+            "-b",
+            "4096",
+            "-m",
+            "0",
+            "-O",
+            "^has_journal,^metadata_csum",
+            "-d",
+        ])
+        .arg(staging_dir)
+        .arg(out_path)
+        .arg(format!("{size_kib}K"))
+        .output()
+        .context("execute mkfs.ext4")
+}
+
+fn build_ext4(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
+    let (data_bytes, entries) = dir_data_bytes(staging_dir)?;
+    // Overhead for superblock, inode tables, bitmaps, and directory blocks.
+    let overhead_bytes = 1024 * 1024 + entries * 4096;
+    let raw_bytes = (data_bytes + data_bytes / 5 + overhead_bytes).max(2 * 1024 * 1024);
+    // Align up to 64 KiB boundary (friendly to HTTP Range chunk sizes).
+    let aligned_bytes = raw_bytes.div_ceil(65536) * 65536;
+    let size_kib = aligned_bytes / 1024;
+
+    let out_path = out_dir.join("demo.ext4");
+    let mut output = run_mkfs_ext4(staging_dir, &out_path, size_kib)?;
+    if !output.status.success() {
+        // Retry once with 2x headroom in case of many small files / deep dirs.
+        let retry_kib = (size_kib * 2).max(4096);
+        output = run_mkfs_ext4(staging_dir, &out_path, retry_kib)?;
+        if !output.status.success() {
+            bail!(
+                "mkfs.ext4 failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+        }
+    }
+
+    let size_bytes = fs::metadata(&out_path)?.len();
+    Ok(BuiltDisk {
+        format: BuiltDiskFormat::Ext4,
+        filename: "demo.ext4".to_string(),
+        path: out_path,
+        size_bytes,
+    })
+}
+
+fn build_tar(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
+    let out_path = out_dir.join("demo.tar");
+    let file = fs::File::create(&out_path)
+        .with_context(|| format!("create {}", out_path.display()))?;
+    let mut builder = tar::Builder::new(file);
+
+    for entry in WalkDir::new(staging_dir).sort_by_file_name() {
+        let entry = entry?;
+        let rel = entry.path().strip_prefix(staging_dir)?;
+        if rel.as_os_str().is_empty() {
+            continue;
+        }
+        if entry.file_type().is_dir() {
+            builder.append_dir(rel, entry.path())?;
+        } else if entry.file_type().is_file() {
+            let mut f = fs::File::open(entry.path())?;
+            let meta = f.metadata()?;
+            let mut header = tar::Header::new_gnu();
+            header.set_size(meta.len());
+            let mode = meta.permissions().mode() & 0o777;
+            header.set_mode(if rel.starts_with("bin") { 0o755 } else { mode });
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_cksum();
+            builder.append_data(&mut header, rel, &mut f)?;
+        }
+    }
+    builder.finish()?;
+
+    let size_bytes = fs::metadata(&out_path)?.len();
+    Ok(BuiltDisk {
+        format: BuiltDiskFormat::Tar,
+        filename: "demo.tar".to_string(),
+        path: out_path,
+        size_bytes,
+    })
+}
+
+pub fn build_disk_image(
+    staging_dir: &Path,
+    out_dir: &Path,
+    requested: DiskFormatArg,
+) -> Result<BuiltDisk> {
+    match requested {
+        DiskFormatArg::Ext4 => {
+            if !has_mkfs_ext4() {
+                bail!("--disk-format ext4 requested, but `mkfs.ext4` was not found on PATH");
+            }
+            build_ext4(staging_dir, out_dir)
+        }
+        DiskFormatArg::Tar => build_tar(staging_dir, out_dir),
+        DiskFormatArg::Auto => {
+            if has_mkfs_ext4() {
+                build_ext4(staging_dir, out_dir)
+            } else {
+                eprintln!(
+                    "[cli2web] `mkfs.ext4` not found on PATH; falling back to pure-Rust demo.tar (9p/tmpfs overlay)."
+                );
+                build_tar(staging_dir, out_dir)
+            }
+        }
+    }
+}

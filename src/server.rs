@@ -8,7 +8,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 use std::time::Duration;
 
-const READ_TIMEOUT: Duration = Duration::from_secs(10);
+const IO_TIMEOUT: Duration = Duration::from_secs(10);
+const COI_HEADERS: &str = "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Resource-Policy: cross-origin\r\n";
 const MAX_HEADER_BYTES: usize = 16 * 1024;
 const MAX_HEADER_COUNT: usize = 100;
 const MAX_CONCURRENT_CONNECTIONS: usize = 64;
@@ -71,13 +72,14 @@ enum RangeResult {
 }
 
 fn parse_range(header: &str, total: u64) -> RangeResult {
-    let Some(spec) = header.trim().strip_prefix("bytes=") else {
+    let Some((unit, spec)) = header.trim().split_once('=') else {
         return RangeResult::Ignore;
     };
-    let Some(first) = spec.split(',').next().map(str::trim) else {
+    // This server supports single byte ranges, not multipart responses.
+    if !unit.eq_ignore_ascii_case("bytes") || spec.contains(',') {
         return RangeResult::Ignore;
-    };
-    let Some((start_s, end_s)) = first.split_once('-') else {
+    }
+    let Some((start_s, end_s)) = spec.trim().split_once('-') else {
         return RangeResult::Ignore;
     };
     let (has_start, start_val) = if start_s.is_empty() {
@@ -137,21 +139,28 @@ fn write_simple_response(
     status: &str,
     body: &str,
     coi_headers: bool,
+    head_only: bool,
 ) -> std::io::Result<()> {
-    let extra = if coi_headers {
-        "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\n"
+    let extra = if coi_headers { COI_HEADERS } else { "" };
+    let allow = if status == "405 Method Not Allowed" {
+        "Allow: GET, HEAD\r\n"
     } else {
         ""
     };
-    let resp = format!(
-        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n{body}",
+    let header = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{allow}{extra}\r\n",
         body.len()
     );
-    stream.write_all(resp.as_bytes())
+    stream.write_all(header.as_bytes())?;
+    if !head_only {
+        stream.write_all(body.as_bytes())?;
+    }
+    Ok(())
 }
 
 fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Result<()> {
-    stream.set_read_timeout(Some(READ_TIMEOUT))?;
+    stream.set_read_timeout(Some(IO_TIMEOUT))?;
+    stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
     let mut remaining = MAX_HEADER_BYTES;
     let req_line = match read_line_limited(&mut reader, &mut remaining)? {
@@ -162,6 +171,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 "431 Request Header Fields Too Large",
                 "Request Header Fields Too Large\n",
                 coi_headers,
+                false,
             )?;
             return Ok(());
         }
@@ -169,10 +179,26 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     };
     let mut parts = req_line.split_whitespace();
     let method = parts.next().unwrap_or("");
-    let raw_target = parts.next().unwrap_or("/");
+    let head_only = method == "HEAD";
+    let raw_target = parts.next().unwrap_or("");
+    let version = parts.next().unwrap_or("");
+    if !raw_target.starts_with('/')
+        || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
+        || parts.next().is_some()
+    {
+        write_simple_response(
+            &mut stream,
+            "400 Bad Request",
+            "Bad Request\n",
+            coi_headers,
+            head_only,
+        )?;
+        return Ok(());
+    }
 
     let mut header_count = 0usize;
     let mut range_header: Option<String> = None;
+    let mut conditional_range = false;
     loop {
         match read_line_limited(&mut reader, &mut remaining)? {
             LineRead::Eof => break,
@@ -182,6 +208,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                     "431 Request Header Fields Too Large",
                     "Request Header Fields Too Large\n",
                     coi_headers,
+                    head_only,
                 )?;
                 return Ok(());
             }
@@ -196,13 +223,20 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                         "431 Request Header Fields Too Large",
                         "Request Header Fields Too Large\n",
                         coi_headers,
+                        head_only,
                     )?;
                     return Ok(());
                 }
-                if let Some((k, v)) = line.split_once(':')
-                    && k.eq_ignore_ascii_case("range")
-                {
-                    range_header = Some(v.trim().to_string());
+                if let Some((k, v)) = line.split_once(':') {
+                    if k.eq_ignore_ascii_case("range") {
+                        range_header = Some(if range_header.is_some() {
+                            String::new() // Multiple Range fields are not supported.
+                        } else {
+                            v.trim().to_string()
+                        });
+                    } else if k.eq_ignore_ascii_case("if-range") {
+                        conditional_range = true;
+                    }
                 }
             }
         }
@@ -214,6 +248,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "405 Method Not Allowed",
             "Method Not Allowed\n",
             coi_headers,
+            false,
         )?;
         return Ok(());
     }
@@ -233,7 +268,13 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     let canonical = match candidate.canonicalize() {
         Ok(p) if p.starts_with(root) && p.is_file() => p,
         _ => {
-            write_simple_response(&mut stream, "404 Not Found", "Not Found\n", coi_headers)?;
+            write_simple_response(
+                &mut stream,
+                "404 Not Found",
+                "Not Found\n",
+                coi_headers,
+                head_only,
+            )?;
             return Ok(());
         }
     };
@@ -242,13 +283,13 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     let total = file.metadata()?.len();
     let mime = mime_type(&canonical);
 
-    let extra_headers = if coi_headers {
-        "Cross-Origin-Opener-Policy: same-origin\r\nCross-Origin-Embedder-Policy: require-corp\r\nCross-Origin-Resource-Policy: cross-origin\r\n"
-    } else {
-        ""
-    };
+    let extra_headers = if coi_headers { COI_HEADERS } else { "" };
 
-    if let Some(ref rh) = range_header {
+    // No validators are emitted, so an If-Range condition never authorizes a partial response.
+    if !head_only
+        && !conditional_range
+        && let Some(ref rh) = range_header
+    {
         match parse_range(rh, total) {
             RangeResult::Range(start, end) => {
                 let len = end - start + 1;
@@ -264,11 +305,8 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                      {extra_headers}\r\n"
                 );
                 stream.write_all(header.as_bytes())?;
-                if method == "GET" {
-                    file.seek(SeekFrom::Start(start))?;
-                    let mut limited = file.take(len);
-                    std::io::copy(&mut limited, &mut stream)?;
-                }
+                file.seek(SeekFrom::Start(start))?;
+                std::io::copy(&mut file.take(len), &mut stream)?;
                 return Ok(());
             }
             RangeResult::Unsatisfiable => {
@@ -297,7 +335,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
          {extra_headers}\r\n"
     );
     stream.write_all(header.as_bytes())?;
-    if method == "GET" {
+    if !head_only {
         std::io::copy(&mut file, &mut stream)?;
     }
     Ok(())
@@ -326,11 +364,13 @@ pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Resu
                 let prev = active.fetch_add(1, Ordering::Relaxed);
                 if prev >= MAX_CONCURRENT_CONNECTIONS {
                     active.fetch_sub(1, Ordering::Relaxed);
+                    let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
                     let _ = write_simple_response(
                         &mut stream,
                         "503 Service Unavailable",
                         "Service Unavailable\n",
                         coi_headers,
+                        false,
                     );
                     continue;
                 }
@@ -358,8 +398,8 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         .dir
         .canonicalize()
         .with_context(|| format!("directory not found: {}", opts.dir.display()))?;
-    let addr = format!("{}:{}", opts.host, opts.port);
-    let listener = TcpListener::bind(&addr).with_context(|| format!("bind {addr}"))?;
+    let listener = TcpListener::bind((opts.host.as_str(), opts.port))
+        .with_context(|| format!("bind {} on port {}", opts.host, opts.port))?;
     let local_addr = listener.local_addr()?;
 
     let startup = serde_json::json!({

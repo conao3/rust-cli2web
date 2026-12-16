@@ -76,8 +76,13 @@ pub fn default_cache_dir() -> Result<PathBuf> {
 pub fn ensure_asset(cache_dir: &Path, spec: NpmAssetSpec) -> Result<PathBuf> {
     let target = cache_dir.join(format!("{}-{}", spec.id, spec.version));
     let marker = target.join(".cli2web-verified");
-    if marker.exists() {
-        return Ok(target.join("package"));
+    let package = target.join("package");
+    let cache_hit = || {
+        package.is_dir()
+            && fs::read_to_string(&marker).is_ok_and(|value| value.trim() == spec.sha256)
+    };
+    if cache_hit() {
+        return Ok(package);
     }
 
     fs::create_dir_all(cache_dir)
@@ -121,24 +126,35 @@ pub fn ensure_asset(cache_dir: &Path, spec: NpmAssetSpec) -> Result<PathBuf> {
         .unpack(tmp.path())
         .with_context(|| format!("extract {}@{}", spec.package_name, spec.version))?;
 
+    if !tmp.path().join("package").is_dir() {
+        bail!(
+            "{}@{} has no npm package directory",
+            spec.package_name,
+            spec.version
+        );
+    }
     fs::write(
         tmp.path().join(".cli2web-verified"),
         format!("{actual_sha}\n"),
     )?;
 
+    if cache_hit() {
+        return Ok(package);
+    }
     if target.exists() {
-        fs::remove_dir_all(&target).ok();
+        fs::remove_dir_all(&target)
+            .with_context(|| format!("replace invalid cache entry {}", target.display()))?;
     }
     let tmp_path = tmp.keep();
     if let Err(err) = fs::rename(&tmp_path, &target) {
         // Another process may have populated the cache concurrently.
         let _ = fs::remove_dir_all(&tmp_path);
-        if !marker.exists() {
+        if !cache_hit() {
             return Err(err).with_context(|| format!("move cache dir to {}", target.display()));
         }
     }
 
-    Ok(target.join("package"))
+    Ok(package)
 }
 
 pub fn resolve_all(

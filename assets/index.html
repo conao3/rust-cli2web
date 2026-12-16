@@ -13,7 +13,7 @@
   <div class="app">
     <header class="topbar">
       <div class="brand">
-        <h1 id="demo-title" class="title">{{TITLE}}</h1>
+        <h1 id="demo-title" class="title" tabindex="-1">{{TITLE}}</h1>
         <span id="demo-desc" class="subtitle">{{DESCRIPTION}}</span>
       </div>
       <div class="controls">
@@ -37,6 +37,7 @@
     </header>
 
     <main class="stage">
+      <noscript><p class="error-banner">Enable JavaScript to run this browser demo.</p></noscript>
       <div id="error-banner" class="error-banner hidden" role="alert"></div>
       <div
         id="terminal-wrap"

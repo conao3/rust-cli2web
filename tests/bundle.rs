@@ -8,11 +8,16 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn write_fake_aarch64_elf(path: &Path) {
-    let mut elf = vec![0u8; 64];
+    let mut elf = vec![0u8; 120];
     elf[0..4].copy_from_slice(b"\x7fELF");
     elf[4] = 2; // 64-bit
     elf[5] = 1; // little endian
+    elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
     elf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+    elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+    elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+    elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+    elf[64..68].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
     fs::write(path, &elf).unwrap();
 }
 
@@ -47,7 +52,7 @@ fn populate_fake_assets(base: &Path) -> (PathBuf, PathBuf) {
     let xterm_root = cache_dir.join(format!("{}-{}", XTERM_ASSET.id, XTERM_ASSET.version));
     fs::create_dir_all(xterm_root.join("package").join("lib")).unwrap();
     fs::create_dir_all(xterm_root.join("package").join("css")).unwrap();
-    fs::write(xterm_root.join(".cli2web-verified"), "ok\n").unwrap();
+    fs::write(xterm_root.join(".cli2web-verified"), XTERM_ASSET.sha256).unwrap();
     fs::write(
         xterm_root.join("package").join("lib").join("xterm.mjs"),
         b"export class Terminal {}\n",
@@ -65,7 +70,7 @@ fn populate_fake_assets(base: &Path) -> (PathBuf, PathBuf) {
         XTERM_FIT_ASSET.id, XTERM_FIT_ASSET.version
     ));
     fs::create_dir_all(fit_root.join("package").join("lib")).unwrap();
-    fs::write(fit_root.join(".cli2web-verified"), "ok\n").unwrap();
+    fs::write(fit_root.join(".cli2web-verified"), XTERM_FIT_ASSET.sha256).unwrap();
     fs::write(
         fit_root.join("package").join("lib").join("addon-fit.mjs"),
         b"export class FitAddon {}\n",
@@ -75,7 +80,7 @@ fn populate_fake_assets(base: &Path) -> (PathBuf, PathBuf) {
 
     let coi_root = cache_dir.join(format!("{}-{}", COI_ASSET.id, COI_ASSET.version));
     fs::create_dir_all(coi_root.join("package")).unwrap();
-    fs::write(coi_root.join(".cli2web-verified"), "ok\n").unwrap();
+    fs::write(coi_root.join(".cli2web-verified"), COI_ASSET.sha256).unwrap();
     fs::write(
         coi_root.join("package").join("coi-serviceworker.min.js"),
         b"// coi\n",
@@ -140,6 +145,28 @@ fn stage_tar_and_write_licenses_offline() {
 }
 
 #[test]
+fn staging_rejects_duplicate_guest_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("tool");
+    write_fake_aarch64_elf(&bin);
+    let resolved = resolve_or_build_binary(Some(&bin), None, None).unwrap();
+    let err = stage_demo_tree(&dir.path().join("bins"), &resolved, &[bin], &[]).unwrap_err();
+    assert!(err.to_string().contains("use the guest name"));
+
+    let file = dir.path().join("note.txt");
+    fs::write(&file, "fixture").unwrap();
+    let mapping = parse_file_mapping(&format!("{}:notes.txt", file.display())).unwrap();
+    let err = stage_demo_tree(
+        &dir.path().join("samples"),
+        &resolved,
+        &[],
+        &[mapping.clone(), mapping],
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("same guest destination"));
+}
+
+#[test]
 fn cli_build_bundle_offline_tar_produces_valid_config_and_tar() {
     let dir = tempfile::tempdir().unwrap();
     let bin_path = dir.path().join("demo-tool");
@@ -166,6 +193,13 @@ fn cli_build_bundle_offline_tar_produces_valid_config_and_tar() {
             r#"say "hi" [demo]"#,
             "--repo",
             "https://example.com/repo",
+            "--arg=--help",
+            "--arg",
+            "hello world",
+            "--env",
+            "APP_MODE=example",
+            "--env",
+            "GREETING=hello=world",
             "--cache-dir",
             cache_dir.to_str().unwrap(),
             "--unkernel-dir",
@@ -187,7 +221,9 @@ fn cli_build_bundle_offline_tar_produces_valid_config_and_tar() {
     assert_eq!(cfg["workerMode"], "worker-no-coi");
     assert_eq!(cfg["afterExit"], "shell");
     assert_eq!(cfg["cpus"], 1);
-    assert_eq!(cfg["command"], "demo-tool");
+    assert_eq!(cfg["command"], "/demo/bin/demo-tool --help 'hello world'");
+    assert_eq!(cfg["env"]["APP_MODE"], "example");
+    assert_eq!(cfg["env"]["GREETING"], "hello=world");
     assert_eq!(cfg["repoUrl"], "https://example.com/repo");
     assert_eq!(cfg["disk"]["format"], "tar");
     assert_eq!(cfg["disk"]["url"], "./demo.tar");

@@ -2,6 +2,7 @@ import { Terminal } from "./vendor/xterm/xterm.mjs";
 import { FitAddon } from "./vendor/xterm/addon-fit.mjs";
 import { checkSupport, createKernel } from "./vendor/unkernel/web.mjs";
 
+const demoTitle = document.getElementById("demo-title");
 const statusPill = document.getElementById("status-pill");
 const statusText = document.getElementById("status-text");
 const errorBanner = document.getElementById("error-banner");
@@ -55,7 +56,7 @@ fitAddon.fit();
 // Allow keyboard users to escape xterm focus trap with Ctrl+Shift+Escape.
 term.attachCustomKeyEventHandler((ev) => {
   if (ev.type === "keydown" && ev.ctrlKey && ev.shiftKey && ev.key === "Escape") {
-    btnRun.focus();
+    (btnRun.disabled ? demoTitle : btnRun).focus();
     return false;
   }
   return true;
@@ -227,6 +228,7 @@ async function spawnTerminalSession(mode) {
       COLORTERM: "truecolor",
       LANG: "C.UTF-8",
       PS1: "\\[\\033[1;34m\\]\\w\\[\\033[0m\\] $ ",
+      ...state.config.env,
     };
 
     const args =
@@ -418,7 +420,6 @@ async function bootVm() {
         "mkdir -p /demo",
         "mount -t tmpfs tmpfs /demo",
         "tar -xf /mnt/host/demo.tar -C /demo",
-        "chmod +x /demo/bin/* 2>/dev/null || true",
         "mkdir -p /demo/work",
       ].join(" && ");
 
@@ -475,7 +476,11 @@ btnShell.addEventListener("click", async () => {
 
 btnReset.addEventListener("click", async () => {
   try {
-    await bootVm();
+    if (state.config) {
+      await bootVm();
+    } else {
+      await init();
+    }
   } catch (err) {
     showError(String(err?.message || err));
   }
@@ -518,7 +523,7 @@ async function init() {
     state.config = cfg;
 
     document.title = `${cfg.title} - Browser Demo`;
-    document.getElementById("demo-title").textContent = cfg.title;
+    demoTitle.textContent = cfg.title;
     document.getElementById("demo-desc").textContent = cfg.description || "";
     if (cfg.repoUrl) {
       repoLink.href = cfg.repoUrl;

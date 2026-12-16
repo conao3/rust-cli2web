@@ -106,6 +106,37 @@ fn server_handles_range_head_and_invalid_range() {
     assert!(h_head.starts_with("HTTP/1.1 200 OK"), "{h_head}");
     assert!(h_head.contains("Content-Length: 10"), "{h_head}");
     assert!(b_head.is_empty());
+
+    let (h_range_head, b_range_head) = send_raw(
+        addr,
+        b"HEAD /index.html HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-3\r\n\r\n",
+    );
+    assert!(
+        h_range_head.starts_with("HTTP/1.1 200 OK"),
+        "{h_range_head}"
+    );
+    assert!(!h_range_head.contains("Content-Range:"), "{h_range_head}");
+    assert!(b_range_head.is_empty());
+
+    let (h_missing, b_missing) = send_raw(
+        addr,
+        b"HEAD /missing.html HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(
+        h_missing.starts_with("HTTP/1.1 404 Not Found"),
+        "{h_missing}"
+    );
+    assert!(b_missing.is_empty());
+
+    for range in [
+        "Range: bytes=0-1,4-5",
+        "Range: bytes=0-1\r\nIf-Range: \"fixture\"",
+    ] {
+        let request = format!("GET /index.html HTTP/1.1\r\nHost: localhost\r\n{range}\r\n\r\n");
+        let (headers, body) = send_raw(addr, request.as_bytes());
+        assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+        assert_eq!(body, b"0123456789");
+    }
 }
 
 #[test]

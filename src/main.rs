@@ -10,6 +10,7 @@ use cli2web::server::{ServeOptions, serve};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde::Serialize;
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
@@ -156,8 +157,16 @@ struct BuildBundleArgs {
     files: Vec<String>,
 
     /// Startup command executed inside the Linux PTY (supports file:// and file:///dev/stdin)
-    #[arg(long)]
+    #[arg(long, conflicts_with = "guest_args")]
     cmd: Option<String>,
+
+    /// Pass one literal argument to the primary binary (repeatable; use --arg=VALUE for leading hyphens)
+    #[arg(long = "arg", value_name = "VALUE")]
+    guest_args: Vec<String>,
+
+    /// Set a public guest environment variable for demo and shell sessions (repeatable)
+    #[arg(long = "env", value_name = "KEY=VALUE")]
+    guest_env: Vec<String>,
 
     /// Behavior after the startup command exits
     #[arg(long, value_enum, default_value_t = AfterExitMode::Shell)]
@@ -248,6 +257,7 @@ struct DemoConfig {
     title: String,
     description: String,
     command: String,
+    env: BTreeMap<String, String>,
     after_exit: String,
     worker_mode: String,
     coi_enabled: bool,
@@ -313,12 +323,90 @@ fn html_escape(s: &str) -> String {
         .replace('"', "&quot;")
 }
 
+fn shell_word(s: &str) -> String {
+    if !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-._/".contains(&b))
+    {
+        s.to_owned()
+    } else {
+        format!("'{}'", s.replace('\'', "'\\''"))
+    }
+}
+
+fn build_guest_command(name: &str, args: &[String]) -> String {
+    let program = format!("/demo/bin/{name}");
+    std::iter::once(&program)
+        .chain(args)
+        .map(|s| shell_word(s))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn parse_guest_env(entries: &[String]) -> Result<BTreeMap<String, String>> {
+    let mut env = BTreeMap::new();
+    for entry in entries {
+        let Some((key, value)) = entry.split_once('=') else {
+            anyhow::bail!("--env must be KEY=VALUE");
+        };
+        let mut key_bytes = key.bytes();
+        if !key_bytes
+            .next()
+            .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
+            || !key_bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
+        {
+            anyhow::bail!("invalid guest environment variable name: {key:?}");
+        }
+        if env.insert(key.to_owned(), value.to_owned()).is_some() {
+            anyhow::bail!("duplicate guest environment variable: {key}");
+        }
+    }
+    Ok(env)
+}
+
+fn render_index(title: &str, description: &str, coi_block: &str) -> String {
+    let title = html_escape(title);
+    let description = html_escape(description);
+    let mut parts = INDEX_HTML_TEMPLATE.split("{{");
+    let mut rendered = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        if let Some((key, rest)) = part.split_once("}}") {
+            let value = match key {
+                "TITLE" => Some(title.as_str()),
+                "DESCRIPTION" => Some(description.as_str()),
+                "COI_SCRIPT" => Some(coi_block),
+                _ => None,
+            };
+            if let Some(value) = value {
+                rendered.push_str(value);
+                rendered.push_str(rest);
+                continue;
+            }
+        }
+        rendered.push_str("{{");
+        rendered.push_str(part);
+    }
+    rendered
+}
+
 fn gzip_size(path: &Path) -> Result<u64> {
-    let data = fs::read(path)?;
-    let mut enc = GzEncoder::new(Vec::new(), Compression::default());
-    enc.write_all(&data)?;
-    let out = enc.finish()?;
-    Ok(out.len() as u64)
+    #[derive(Default)]
+    struct CompressedSize(u64);
+
+    impl Write for CompressedSize {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            self.0 += bytes.len() as u64;
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut enc = GzEncoder::new(CompressedSize::default(), Compression::default());
+    io::copy(&mut fs::File::open(path)?, &mut enc)?;
+    Ok(enc.finish()?.0)
 }
 
 fn emit_output(out: &BuildBundleOutput, format: OutputFormat) -> Result<()> {
@@ -368,6 +456,7 @@ fn emit_output(out: &BuildBundleOutput, format: OutputFormat) -> Result<()> {
 
 fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) -> Result<()> {
     let description = load_value(&args.description)?;
+    let env = parse_guest_env(&args.guest_env)?;
     let resolved_bin = resolve_or_build_binary(
         args.bin.as_deref(),
         args.cargo_dir.as_deref(),
@@ -386,7 +475,7 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
     };
     let command = match args.cmd {
         Some(c) => load_value(&c)?,
-        None => resolved_bin.name.clone(),
+        None => build_guest_command(&resolved_bin.name, &args.guest_args),
     };
 
     let plan = policy_model::resolve_worker(
@@ -409,26 +498,21 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
         None => default_cache_dir()?,
     };
 
-    let assets = resolve_all(&cache_dir, args.unkernel_dir.as_deref(), include_coi)?;
-
-    fs::create_dir_all(&args.out)
-        .with_context(|| format!("create output dir {}", args.out.display()))?;
-
     let staging = tempfile::Builder::new()
         .prefix("cli2web-stage-")
         .tempdir()
         .context("create staging tempdir")?;
     let sample_files = stage_demo_tree(staging.path(), &resolved_bin, &args.extra_bins, &mappings)?;
+    let assets = resolve_all(&cache_dir, args.unkernel_dir.as_deref(), include_coi)?;
 
+    fs::create_dir_all(&args.out)
+        .with_context(|| format!("create output dir {}", args.out.display()))?;
     let built_disk = build_disk_image(staging.path(), &args.out, args.disk_format)?;
     copy_vendor_assets(&assets, &args.out)?;
     write_licenses(&assets, &args.out)?;
 
     let coi_block = if include_coi { COI_SCRIPT_BLOCK } else { "" };
-    let rendered_html = INDEX_HTML_TEMPLATE
-        .replace("{{TITLE}}", &html_escape(&title))
-        .replace("{{DESCRIPTION}}", &html_escape(&description))
-        .replace("{{COI_SCRIPT}}", coi_block);
+    let rendered_html = render_index(&title, &description, coi_block);
 
     fs::write(args.out.join("index.html"), rendered_html).context("write index.html")?;
     fs::write(args.out.join("app.js"), APP_JS_TEMPLATE).context("write app.js")?;
@@ -438,6 +522,7 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
         title: title.clone(),
         description: description.clone(),
         command: command.clone(),
+        env,
         after_exit: args.after_exit.as_str().to_string(),
         worker_mode: effective_worker_mode.clone(),
         coi_enabled: include_coi,
@@ -569,11 +654,44 @@ mod tests {
     }
 
     #[test]
+    fn guest_args_are_literal_shell_words() {
+        let args = ["", "hello world", "O'Reilly", "--help"].map(str::to_owned);
+        assert_eq!(
+            build_guest_command("my tool", &args),
+            "'/demo/bin/my tool' '' 'hello world' 'O'\\''Reilly' --help"
+        );
+    }
+
+    #[test]
+    fn guest_env_accepts_empty_values_and_rejects_invalid_names_and_duplicates() {
+        let entries = ["GREETING=hello=world", "_MAYBE="].map(str::to_owned);
+        assert_eq!(
+            parse_guest_env(&entries).unwrap()["GREETING"],
+            "hello=world"
+        );
+        assert_eq!(parse_guest_env(&entries).unwrap()["_MAYBE"], "");
+        for entries in [vec!["NO_VALUE"], vec!["1BAD=x"], vec!["A=1", "A=2"]] {
+            assert!(
+                parse_guest_env(&entries.into_iter().map(str::to_owned).collect::<Vec<_>>())
+                    .is_err()
+            );
+        }
+    }
+
+    #[test]
+    fn index_rendering_does_not_interpret_placeholders_from_user_text() {
+        let html = render_index("{{DESCRIPTION}} & demo", "{{COI_SCRIPT}}", "");
+        assert!(html.contains("<title>{{DESCRIPTION}} &amp; demo - Browser Demo</title>"));
+        assert!(html.contains(r#"content="{{COI_SCRIPT}}""#));
+    }
+
+    #[test]
     fn demo_config_keys_match_app_js() {
         let cfg = DemoConfig {
             title: "demo".to_string(),
             description: "desc".to_string(),
             command: "demo".to_string(),
+            env: BTreeMap::new(),
             after_exit: "shell".to_string(),
             worker_mode: "auto".to_string(),
             coi_enabled: true,

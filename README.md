@@ -92,12 +92,14 @@ Builds the static demo bundle, guest disk image, README preview card (`preview.s
 
 Key parameters:
 
-- `--bin <PATH>`: Pre-built static `aarch64-unknown-linux-musl` ELF binary (validated for 64-bit LE AArch64).
+- `--bin <PATH>`: Pre-built static `aarch64-unknown-linux-musl` ELF executable. The builder checks the 64-bit little-endian AArch64 header and program header table, and warns if a dynamic interpreter is present.
 - `--cargo-dir <DIR>`: Cross-build a Cargo project for `aarch64-unknown-linux-musl` when `--bin` is omitted (uses `rust-lld` automatically when available).
 - `--bin-name <NAME>`: Target binary name inside `/demo/bin`.
 - `--extra-bins <PATH...>`: Additional static AArch64 binaries to place in `/demo/bin`.
 - `--files <SRC[:DEST]...>`: Sample files or directories placed under `/demo/work`.
-- `--cmd <COMMAND>`: Startup command executed in the guest PTY (supports `file://` and `file:///dev/stdin`).
+- `--cmd <COMMAND>`: Startup shell command executed in the guest PTY (supports `file://` and `file:///dev/stdin`).
+- `--arg <VALUE>`: Pass a literal argument to the primary binary. Repeat the flag for each argument, using `--arg=--help` for values that start with a hyphen. Cannot be combined with `--cmd`.
+- `--env <KEY=VALUE>`: Set a guest environment variable for demo and shell sessions. Repeat for multiple variables. Values are public in `config.json`; do not use this option for secrets.
 - `--after-exit shell|restart`: Drop into `/bin/sh` after exit (default) or restart the command.
 - `--disk-format auto|ext4|tar`: Generate a compact journal-less `demo.ext4` (fetched lazily via HTTP Range with `ignoreValidator: true` for GitHub Pages and mounted under a writable `tmpfs` OverlayFS), or pure-Rust `demo.tar` via 9p when `mkfs.ext4` is unavailable.
 - `--worker auto|worker|worker-no-coi|main`, `--coi` / `--no-coi`: Configure Web Worker execution and `coi-serviceworker` cross-origin isolation.
@@ -106,7 +108,7 @@ Key parameters:
 
 ### `server start-server`
 
-Serves a generated directory over HTTP/1.1 with RFC 9110 `Range` (`206 Partial Content`) support and prints a single PascalCase JSON line with the bound URL.
+Serves a generated directory over HTTP/1.1 with single-byte-range `GET` support (`206 Partial Content`) and prints a single PascalCase JSON line with the bound URL.
 
 - `--dir <DIR>`: Directory to serve (default `dist`).
 - `--host <HOST>`, `--port <PORT>`: Listen address (default `127.0.0.1:8080`).

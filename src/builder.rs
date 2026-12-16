@@ -1,6 +1,6 @@
 use anyhow::{Context, Result, bail};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,37 +67,54 @@ pub fn validate_aarch64_elf(path: &Path) -> Result<bool> {
         );
     }
 
-    let e_phoff = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
-    let e_phentsize = u16::from_le_bytes([hdr[54], hdr[55]]) as usize;
-    let e_phnum = u16::from_le_bytes([hdr[56], hdr[57]]) as usize;
+    const ELF64_PHDR_SIZE: usize = 56;
+    const ET_EXEC: u16 = 2;
+    const ET_DYN: u16 = 3;
+    const PT_LOAD: u32 = 1;
+    const PT_INTERP: u32 = 3;
 
-    let mut is_static = true;
-    if e_phoff > 0 && e_phentsize >= 4 && e_phnum > 0 {
-        let data = fs::read(path)?;
-        if let Ok(ph_start) = usize::try_from(e_phoff) {
-            for i in 0..e_phnum {
-                let Some(off) = i
-                    .checked_mul(e_phentsize)
-                    .and_then(|delta| ph_start.checked_add(delta))
-                else {
-                    break;
-                };
-                let Some(end) = off.checked_add(4) else {
-                    break;
-                };
-                if let Some(slice) = data.get(off..end) {
-                    let p_type = u32::from_le_bytes(slice.try_into().unwrap());
-                    // PT_INTERP == 3 indicates a dynamically linked ELF binary.
-                    if p_type == 3 {
-                        is_static = false;
-                        break;
-                    }
-                }
-            }
-        }
+    let object_type = u16::from_le_bytes([hdr[16], hdr[17]]);
+    if !matches!(object_type, ET_EXEC | ET_DYN) {
+        bail!(
+            "{} is an AArch64 ELF object, not an executable. Build for {TARGET_TRIPLE} or pass the compiled executable with --bin",
+            path.display()
+        );
     }
 
-    Ok(is_static)
+    let phoff = u64::from_le_bytes(hdr[32..40].try_into().unwrap());
+    let phentsize = u16::from_le_bytes([hdr[54], hdr[55]]) as usize;
+    let phnum = u16::from_le_bytes([hdr[56], hdr[57]]);
+    let phend = phoff.checked_add(u64::from(phnum) * ELF64_PHDR_SIZE as u64);
+    let file_len = f.metadata()?.len();
+    if phoff < hdr.len() as u64
+        || phentsize != ELF64_PHDR_SIZE
+        || phnum == 0
+        || phnum == u16::MAX
+        || phend.is_none_or(|end| end > file_len)
+    {
+        bail!(
+            "{} has a missing, truncated, or unsupported ELF program header table",
+            path.display()
+        );
+    }
+
+    f.seek(SeekFrom::Start(phoff))?;
+    let mut phdr = [0u8; ELF64_PHDR_SIZE];
+    let mut has_load = false;
+    let mut has_interp = false;
+    for _ in 0..phnum {
+        f.read_exact(&mut phdr)
+            .with_context(|| format!("read ELF program headers from {}", path.display()))?;
+        match u32::from_le_bytes(phdr[..4].try_into().unwrap()) {
+            PT_LOAD => has_load = true,
+            PT_INTERP => has_interp = true,
+            _ => {}
+        }
+    }
+    if !has_load {
+        bail!("{} has no loadable ELF segment", path.display());
+    }
+    Ok(!has_interp)
 }
 
 fn validate_bin_name(name: &str) -> Result<()> {
@@ -301,6 +318,21 @@ fn cross_build_cargo(
     })
 }
 
+fn copy_sample(src: &Path, dst: &Path) -> Result<()> {
+    if dst.exists() {
+        bail!(
+            "multiple --files inputs resolve to the same guest destination: {}",
+            dst.display()
+        );
+    }
+    if let Some(parent) = dst.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::copy(src, dst)
+        .with_context(|| format!("copy sample {} to {}", src.display(), dst.display()))?;
+    Ok(())
+}
+
 pub fn stage_demo_tree(
     staging_root: &Path,
     primary_bin: &ResolvedBinary,
@@ -335,6 +367,9 @@ pub fn stage_demo_tree(
             .file_name()
             .ok_or_else(|| anyhow::anyhow!("invalid extra binary path {}", extra.display()))?;
         let dst = bin_dir.join(name);
+        if dst.exists() {
+            bail!("multiple binaries use the guest name {:?}", name);
+        }
         fs::copy(extra, &dst)?;
         fs::set_permissions(&dst, fs::Permissions::from_mode(0o755))?;
     }
@@ -343,10 +378,7 @@ pub fn stage_demo_tree(
     for mapping in files {
         let target_base = work_dir.join(&mapping.dest_rel);
         if mapping.src.is_file() {
-            if let Some(parent) = target_base.parent() {
-                fs::create_dir_all(parent)?;
-            }
-            fs::copy(&mapping.src, &target_base)?;
+            copy_sample(&mapping.src, &target_base)?;
             staged_samples.push(mapping.dest_rel.to_string_lossy().replace('\\', "/"));
         } else if mapping.src.is_dir() {
             for entry in WalkDir::new(&mapping.src) {
@@ -360,10 +392,7 @@ pub fn stage_demo_tree(
                 if entry.file_type().is_dir() {
                     fs::create_dir_all(&dst)?;
                 } else if entry.file_type().is_file() {
-                    if let Some(parent) = dst.parent() {
-                        fs::create_dir_all(parent)?;
-                    }
-                    fs::copy(entry.path(), &dst)?;
+                    copy_sample(entry.path(), &dst)?;
                     let display_rel = if rel.as_os_str().is_empty() {
                         mapping.dest_rel.clone()
                     } else {
@@ -383,15 +412,25 @@ pub fn stage_demo_tree(
 mod tests {
     use super::*;
 
+    fn aarch64_elf() -> Vec<u8> {
+        let mut elf = vec![0u8; 120];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2; // ELFCLASS64
+        elf[5] = 1; // ELFDATA2LSB
+        elf[16..18].copy_from_slice(&2u16.to_le_bytes()); // ET_EXEC
+        elf[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        elf[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        elf[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        elf[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        elf[64..68].copy_from_slice(&1u32.to_le_bytes()); // PT_LOAD
+        elf
+    }
+
     #[test]
     fn validate_elf_accepts_static_aarch64_and_rejects_x86_64() {
         let dir = tempfile::tempdir().unwrap();
 
-        let mut aarch64 = vec![0u8; 64];
-        aarch64[0..4].copy_from_slice(b"\x7fELF");
-        aarch64[4] = 2; // 64-bit
-        aarch64[5] = 1; // little endian
-        aarch64[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
+        let aarch64 = aarch64_elf();
         let p_ok = dir.path().join("ok_arm64");
         fs::write(&p_ok, &aarch64).unwrap();
         assert!(validate_aarch64_elf(&p_ok).unwrap());
@@ -406,27 +445,32 @@ mod tests {
     #[test]
     fn validate_elf_rejects_huge_phoff_without_panic() {
         let dir = tempfile::tempdir().unwrap();
-        let mut crafted = vec![0u8; 64];
-        crafted[0..4].copy_from_slice(b"\x7fELF");
-        crafted[4] = 2; // 64-bit
-        crafted[5] = 1; // little endian
-        crafted[18..20].copy_from_slice(&183u16.to_le_bytes()); // EM_AARCH64
-        crafted[32..40].copy_from_slice(&0xFFFF_FFFF_FFFF_FFFEu64.to_le_bytes()); // e_phoff
-        crafted[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
-        crafted[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+        let mut elf = aarch64_elf();
+        elf[32..40].copy_from_slice(&u64::MAX.to_le_bytes());
         let path = dir.path().join("huge_phoff");
-        fs::write(&path, &crafted).unwrap();
-        assert!(validate_aarch64_elf(&path).unwrap());
+        fs::write(&path, &elf).unwrap();
+        assert!(validate_aarch64_elf(&path).is_err());
+    }
+
+    #[test]
+    fn validate_elf_detects_interpreter_and_rejects_truncated_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("linked");
+        let mut elf = aarch64_elf();
+        elf[56..58].copy_from_slice(&2u16.to_le_bytes());
+        fs::write(&path, &elf).unwrap();
+        assert!(validate_aarch64_elf(&path).is_err());
+
+        elf.resize(176, 0);
+        elf[120..124].copy_from_slice(&3u32.to_le_bytes());
+        fs::write(&path, &elf).unwrap();
+        assert!(!validate_aarch64_elf(&path).unwrap());
     }
 
     #[test]
     fn bin_name_rejects_path_components() {
         let dir = tempfile::tempdir().unwrap();
-        let mut aarch64 = vec![0u8; 64];
-        aarch64[0..4].copy_from_slice(b"\x7fELF");
-        aarch64[4] = 2;
-        aarch64[5] = 1;
-        aarch64[18..20].copy_from_slice(&183u16.to_le_bytes());
+        let aarch64 = aarch64_elf();
         let bin = dir.path().join("tool");
         fs::write(&bin, &aarch64).unwrap();
 

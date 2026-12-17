@@ -143,6 +143,11 @@ Pure decision and sizing logic in `src/policy.rs` is written in Lean 4, compiled
 
 ## Development
 
+CI runs `make check`. After Lake builds the proofs with `--wfail`,
+[Leankeel](https://github.com/conao3/rust-leankeel) checks `.leanfran/rust/workspace/LeanRustGen/Embed`
+using [leankeel.toml](leankeel.toml). It rejects `sorry`, custom axioms, dependencies on
+nonstandard axioms, unsafe declarations, external declarations and `implemented_by`.
+
 ```sh
 nix develop --command make check
 nix develop --command make audit

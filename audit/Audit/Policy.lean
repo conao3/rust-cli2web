@@ -1,4 +1,4 @@
-import Assay
+import Leanassay
 import LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model
 
 #assay model.locate

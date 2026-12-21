@@ -27,7 +27,7 @@ Pure rules that do not perform I/O live in Lean 4 blocks embedded via `leanfran:
 
 Leankeel checks `.leanfran/rust/workspace/LeanRustGen/Embed` against `leankeel.toml` in
 `make check`. Keep all six rules at `deny` for the proofs. `make audit` pins leanassay
-to `bec28b8c18267608db23af7d22b989170011a2d2` and treats warnings as errors.
+to `da091b2d76c449ecb2894de1e7f9650c5a2edb0f` and treats warnings as errors.
 
 - `nix develop --command make check`: runs `nix fmt -- --ci`, `leanfran --lang rust sync`, `lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail`, Leankeel, `cargo clippy --all-targets -- -D warnings`, clean diff/untracked check on `.leanfran` and `leanfran.manifest.json`, and `cargo test`.
 - `nix develop --command make audit`: runs `leanfran --lang rust sync` and `lake -d audit build --wfail` (leanassay `#assay` mutation checks; local only, not in CI).

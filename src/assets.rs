@@ -18,9 +18,9 @@ pub struct NpmAssetSpec {
 pub const UNKERNEL_ASSET: NpmAssetSpec = NpmAssetSpec {
     id: "unkernel",
     package_name: "unkernel",
-    version: "0.3.0-261208-e33fa0c",
-    tarball_url: "https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261208-e33fa0c.tgz",
-    sha256: "0b150f2c66cba963174b7a90ff82a08b4a1e536b022313e19a893f5f78a24926",
+    version: "0.3.0-261211-8c60aa6",
+    tarball_url: "https://registry.npmjs.org/unkernel/-/unkernel-0.3.0-261211-8c60aa6.tgz",
+    sha256: "8171889657a74a951d824f1bc9ab8b0347b3f124aa313a3cf4f6acd64ec75a74",
 };
 
 pub const XTERM_ASSET: NpmAssetSpec = NpmAssetSpec {

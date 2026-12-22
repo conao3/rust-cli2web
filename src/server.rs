@@ -44,24 +44,35 @@ fn mime_type(path: &Path) -> &'static str {
     }
 }
 
-fn percent_decode(input: &str) -> String {
+fn percent_decode(input: &str) -> Result<String, ()> {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(hex_str) = std::str::from_utf8(&bytes[i + 1..i + 3])
-            && let Ok(val) = u8::from_str_radix(hex_str, 16)
-        {
+        let b = bytes[i];
+        if b == 0 {
+            return Err(());
+        }
+        if b == b'%' {
+            if i + 2 >= bytes.len()
+                || !bytes[i + 1].is_ascii_hexdigit()
+                || !bytes[i + 2].is_ascii_hexdigit()
+            {
+                return Err(());
+            }
+            let hex_str = std::str::from_utf8(&bytes[i + 1..i + 3]).map_err(|_| ())?;
+            let val = u8::from_str_radix(hex_str, 16).map_err(|_| ())?;
+            if val == 0 {
+                return Err(());
+            }
             out.push(val);
             i += 3;
             continue;
         }
-        out.push(bytes[i]);
+        out.push(b);
         i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out).map_err(|_| ())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -69,6 +80,13 @@ enum RangeResult {
     Ignore,
     Unsatisfiable,
     Range(u64, u64),
+}
+
+fn parse_range_uint(s: &str) -> Option<u64> {
+    if s.is_empty() || !s.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(s.parse::<u64>().unwrap_or(u64::MAX))
 }
 
 fn parse_range(header: &str, total: u64) -> RangeResult {
@@ -85,17 +103,17 @@ fn parse_range(header: &str, total: u64) -> RangeResult {
     let (has_start, start_val) = if start_s.is_empty() {
         (false, 0)
     } else {
-        match start_s.parse::<u64>() {
-            Ok(v) => (true, v),
-            Err(_) => return RangeResult::Ignore,
+        match parse_range_uint(start_s) {
+            Some(v) => (true, v),
+            None => return RangeResult::Ignore,
         }
     };
     let (has_end, end_val) = if end_s.is_empty() {
         (false, 0)
     } else {
-        match end_s.parse::<u64>() {
-            Ok(v) => (true, v),
-            Err(_) => return RangeResult::Ignore,
+        match parse_range_uint(end_s) {
+            Some(v) => (true, v),
+            None => return RangeResult::Ignore,
         }
     };
     if !has_start && !has_end {
@@ -201,7 +219,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     let mut conditional_range = false;
     loop {
         match read_line_limited(&mut reader, &mut remaining)? {
-            LineRead::Eof => break,
+            LineRead::Eof => return Ok(()),
             LineRead::TooLarge => {
                 write_simple_response(
                     &mut stream,
@@ -253,34 +271,118 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
         return Ok(());
     }
 
-    let path_only = raw_target.split('?').next().unwrap_or("/");
-    let decoded = percent_decode(path_only);
+    let (path_only, query_opt) = match raw_target.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (raw_target, None),
+    };
+    let Ok(decoded) = percent_decode(path_only) else {
+        write_simple_response(
+            &mut stream,
+            "400 Bad Request",
+            "Bad Request\n",
+            coi_headers,
+            head_only,
+        )?;
+        return Ok(());
+    };
     let rel = decoded.trim_start_matches('/');
-    let mut candidate = if rel.is_empty() {
-        root.join("index.html")
+    let candidate = if rel.is_empty() {
+        root.to_path_buf()
     } else {
         root.join(rel)
     };
-    if candidate.is_dir() {
-        candidate = candidate.join("index.html");
+
+    let Ok(canonical_candidate) = candidate.canonicalize() else {
+        write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            "Not Found\n",
+            coi_headers,
+            head_only,
+        )?;
+        return Ok(());
+    };
+    if !canonical_candidate.starts_with(root) {
+        write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            "Not Found\n",
+            coi_headers,
+            head_only,
+        )?;
+        return Ok(());
     }
 
-    let canonical = match candidate.canonicalize() {
-        Ok(p) if p.starts_with(root) && p.is_file() => p,
-        _ => {
+    let canonical = if canonical_candidate.is_dir() {
+        if !path_only.ends_with('/') {
+            let trimmed = path_only.trim_matches('/');
+            let location = match query_opt {
+                Some(q) if !q.is_empty() => format!("/{trimmed}/?{q}"),
+                _ => format!("/{trimmed}/"),
+            };
+            let extra = if coi_headers { COI_HEADERS } else { "" };
+            let body = "Permanent Redirect\n";
+            let header = format!(
+                "HTTP/1.1 308 Permanent Redirect\r\nLocation: {location}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
+                body.len()
+            );
+            stream.write_all(header.as_bytes())?;
+            if !head_only {
+                stream.write_all(body.as_bytes())?;
+            }
+            return Ok(());
+        }
+        match canonical_candidate.join("index.html").canonicalize() {
+            Ok(p) if p.starts_with(root) && p.is_file() => p,
+            _ => {
+                write_simple_response(
+                    &mut stream,
+                    "404 Not Found",
+                    "Not Found\n",
+                    coi_headers,
+                    head_only,
+                )?;
+                return Ok(());
+            }
+        }
+    } else if canonical_candidate.is_file() {
+        canonical_candidate
+    } else {
+        write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            "Not Found\n",
+            coi_headers,
+            head_only,
+        )?;
+        return Ok(());
+    };
+
+    let mut file = match File::open(&canonical) {
+        Ok(f) => f,
+        Err(err) => {
+            let (status, body) = match err.kind() {
+                std::io::ErrorKind::PermissionDenied => ("403 Forbidden", "Forbidden\n"),
+                std::io::ErrorKind::NotFound => ("404 Not Found", "Not Found\n"),
+                _ => ("500 Internal Server Error", "Internal Server Error\n"),
+            };
+            write_simple_response(&mut stream, status, body, coi_headers, head_only)?;
+            return Ok(());
+        }
+    };
+    let total = match file.metadata() {
+        Ok(meta) => meta.len(),
+        Err(_) => {
             write_simple_response(
                 &mut stream,
-                "404 Not Found",
-                "Not Found\n",
+                "500 Internal Server Error",
+                "Internal Server Error\n",
                 coi_headers,
                 head_only,
             )?;
             return Ok(());
         }
     };
-
-    let mut file = File::open(&canonical)?;
-    let total = file.metadata()?.len();
     let mime = mime_type(&canonical);
 
     let extra_headers = if coi_headers { COI_HEADERS } else { "" };
@@ -401,6 +503,11 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     let listener = TcpListener::bind((opts.host.as_str(), opts.port))
         .with_context(|| format!("bind {} on port {}", opts.host, opts.port))?;
     let local_addr = listener.local_addr()?;
+    if !local_addr.ip().is_loopback() {
+        eprintln!(
+            "[cli2web] WARNING: server is listening on non-loopback address {local_addr}; bundle files are exposed to the network without authentication."
+        );
+    }
 
     let startup = serde_json::json!({
         "Url": format!("http://{local_addr}"),
@@ -446,16 +553,38 @@ mod tests {
     }
 
     #[test]
-    fn parse_range_ignores_invalid() {
+    fn parse_range_ignores_invalid_and_saturates_overflow() {
         assert_eq!(parse_range("items=0-1", 4096), RangeResult::Ignore);
         assert_eq!(parse_range("bytes=abc", 4096), RangeResult::Ignore);
         assert_eq!(parse_range("bytes=a-b", 4096), RangeResult::Ignore);
         assert_eq!(parse_range("bytes=-", 4096), RangeResult::Ignore);
+        assert_eq!(parse_range("bytes=+0-1", 4096), RangeResult::Ignore);
+        assert_eq!(parse_range("bytes=0-+5", 4096), RangeResult::Ignore);
+        assert_eq!(
+            parse_range("bytes=99999999999999999999999999-", 4096),
+            RangeResult::Unsatisfiable
+        );
+        assert_eq!(
+            parse_range("bytes=0-99999999999999999999999999", 4096),
+            RangeResult::Range(0, 4095)
+        );
+        assert_eq!(
+            parse_range("bytes=-99999999999999999999999999", 4096),
+            RangeResult::Range(0, 4095)
+        );
+        assert_eq!(parse_range("bytes=0-0", 0), RangeResult::Unsatisfiable);
     }
 
     #[test]
-    fn percent_decode_basic() {
-        assert_eq!(percent_decode("/demo%20file.txt"), "/demo file.txt");
-        assert_eq!(percent_decode("/plain/path"), "/plain/path");
+    fn percent_decode_validates_escapes_utf8_and_nul() {
+        assert_eq!(percent_decode("/demo%20file%20").unwrap(), "/demo file ");
+        assert_eq!(percent_decode("/plain/path").unwrap(), "/plain/path");
+        assert_eq!(percent_decode("/%2e%2e%2F").unwrap(), "/../");
+        for bad in ["/%zz", "/trail%", "/trail%2", "/%+1", "/nul%00.txt", "/%ff"] {
+            assert!(
+                percent_decode(bad).is_err(),
+                "expected decode error for {bad:?}"
+            );
+        }
     }
 }

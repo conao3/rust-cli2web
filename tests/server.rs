@@ -1,8 +1,8 @@
 use cli2web::server::serve_on;
 use std::fs;
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::os::unix::fs::symlink;
+use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::thread;
 use std::time::Duration;
 
@@ -65,6 +65,7 @@ fn server_blocks_traversal_and_external_symlinks() {
 fn server_handles_range_head_and_invalid_range() {
     let dir = tempfile::tempdir().unwrap();
     fs::write(dir.path().join("index.html"), "0123456789").unwrap();
+    fs::write(dir.path().join("empty.bin"), b"").unwrap();
     let addr = start_test_server(dir.path().to_path_buf(), false);
 
     let (h_206, b_206) = send_raw(
@@ -84,6 +85,37 @@ fn server_handles_range_head_and_invalid_range() {
         "{h_416}"
     );
     assert!(b_416.is_empty());
+
+    // 0-byte file Range -> 416.
+    let (h_zero, b_zero) = send_raw(
+        addr,
+        b"GET /empty.bin HTTP/1.1\r\nHost: localhost\r\nRange: bytes=0-0\r\n\r\n",
+    );
+    assert!(
+        h_zero.starts_with("HTTP/1.1 416 Range Not Satisfiable"),
+        "{h_zero}"
+    );
+    assert!(h_zero.contains("Content-Range: bytes */0"), "{h_zero}");
+    assert!(b_zero.is_empty());
+
+    // Signed +0-1 Range -> ignored (200 OK).
+    let (h_plus, b_plus) = send_raw(
+        addr,
+        b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nRange: bytes=+0-1\r\n\r\n",
+    );
+    assert!(h_plus.starts_with("HTTP/1.1 200 OK"), "{h_plus}");
+    assert_eq!(b_plus, b"0123456789");
+
+    // Overflowing digit Range -> saturated to u64::MAX -> 416.
+    let (h_ovf, b_ovf) = send_raw(
+        addr,
+        b"GET /index.html HTTP/1.1\r\nHost: localhost\r\nRange: bytes=99999999999999999999999999-\r\n\r\n",
+    );
+    assert!(
+        h_ovf.starts_with("HTTP/1.1 416 Range Not Satisfiable"),
+        "{h_ovf}"
+    );
+    assert!(b_ovf.is_empty());
 
     let (h_items, b_items) = send_raw(
         addr,
@@ -137,6 +169,93 @@ fn server_handles_range_head_and_invalid_range() {
         assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
         assert_eq!(body, b"0123456789");
     }
+}
+
+#[test]
+fn server_handles_incomplete_eof_bad_percent_redirect_method_forbidden_and_503() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), "root-index").unwrap();
+    let sub = dir.path().join("sub");
+    fs::create_dir(&sub).unwrap();
+    fs::write(sub.join("index.html"), "sub-index").unwrap();
+    let locked = dir.path().join("locked.txt");
+    fs::write(&locked, "hidden").unwrap();
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+
+    let addr = start_test_server(dir.path().to_path_buf(), false);
+
+    // 1. Incomplete headers before EOF must not emit 200 OK.
+    {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        s.write_all(b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n")
+            .unwrap();
+        s.shutdown(Shutdown::Write).unwrap();
+        let mut resp = Vec::new();
+        s.read_to_end(&mut resp).unwrap();
+        assert!(
+            resp.is_empty(),
+            "expected silent close on incomplete EOF, got {resp:?}"
+        );
+    }
+
+    // 2. Malformed percent escapes, %00, and invalid UTF-8 -> 400 Bad Request.
+    for bad_path in ["/%zz", "/trail%2", "/bad%00.txt", "/%ff"] {
+        let req = format!("GET {bad_path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (headers, _) = send_raw(addr, req.as_bytes());
+        assert!(
+            headers.starts_with("HTTP/1.1 400 Bad Request"),
+            "path={bad_path}: {headers}"
+        );
+    }
+
+    // 3. Directory without trailing slash -> 308 Permanent Redirect; with slash -> 200 OK.
+    let (h_308, _) = send_raw(addr, b"GET /sub?demo=1 HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(
+        h_308.starts_with("HTTP/1.1 308 Permanent Redirect"),
+        "{h_308}"
+    );
+    assert!(
+        h_308.contains("Location: /sub/?demo=1\r\n") || h_308.ends_with("Location: /sub/?demo=1"),
+        "{h_308}"
+    );
+
+    let (h_sub, b_sub) = send_raw(addr, b"GET /sub/ HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    assert!(h_sub.starts_with("HTTP/1.1 200 OK"), "{h_sub}");
+    assert_eq!(b_sub, b"sub-index");
+
+    // 4. Unsupported method -> 405 with Allow: GET, HEAD.
+    let (h_405, _) = send_raw(
+        addr,
+        b"POST /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(
+        h_405.starts_with("HTTP/1.1 405 Method Not Allowed"),
+        "{h_405}"
+    );
+    assert!(h_405.contains("Allow: GET, HEAD"), "{h_405}");
+
+    // 5. Permission denied on File::open -> 403 Forbidden (when running as non-root).
+    if fs::File::open(&locked).is_err() {
+        let (h_403, _) = send_raw(addr, b"GET /locked.txt HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        assert!(h_403.starts_with("HTTP/1.1 403 Forbidden"), "{h_403}");
+    }
+    fs::set_permissions(&locked, fs::Permissions::from_mode(0o644)).unwrap();
+
+    // 6. 503 Service Unavailable when 64 concurrent connections hold worker slots.
+    let mut held = Vec::with_capacity(64);
+    for _ in 0..64 {
+        let mut s = TcpStream::connect(addr).unwrap();
+        s.write_all(b"GET /index.html HTTP/1.1\r\n").unwrap();
+        held.push(s);
+    }
+    thread::sleep(Duration::from_millis(80));
+    let (h_503, _) = send_raw(addr, b"GET /index.html HTTP/1.1\r\nHost: localhost\r\n\r\n");
+    drop(held);
+    assert!(
+        h_503.starts_with("HTTP/1.1 503 Service Unavailable"),
+        "{h_503}"
+    );
 }
 
 #[test]

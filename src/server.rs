@@ -467,12 +467,18 @@ pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Resu
                 if prev >= MAX_CONCURRENT_CONNECTIONS {
                     active.fetch_sub(1, Ordering::Relaxed);
                     let _ = stream.set_write_timeout(Some(IO_TIMEOUT));
+                    let _ = stream.set_read_timeout(Some(Duration::from_millis(50)));
                     let _ = write_simple_response(
                         &mut stream,
                         "503 Service Unavailable",
                         "Service Unavailable\n",
                         coi_headers,
                         false,
+                    );
+                    let _ = stream.shutdown(std::net::Shutdown::Write);
+                    let _ = std::io::copy(
+                        &mut (&mut stream).take(MAX_HEADER_BYTES as u64),
+                        &mut std::io::sink(),
                     );
                     continue;
                 }

@@ -2,7 +2,7 @@ use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 use walkdir::WalkDir;
 
@@ -32,11 +32,37 @@ pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
     }
     let dest_rel = match dest_str {
         Some(d) => {
-            let trimmed = d.trim_start_matches('/');
-            if trimmed.is_empty() || trimmed.split('/').any(|p| p == "..") {
+            if d.contains('\\') || d.contains('\0') {
                 bail!("invalid destination path in --files mapping: {spec}");
             }
-            PathBuf::from(trimmed)
+            let trimmed = d.trim_start_matches('/');
+            if trimmed.is_empty() {
+                bail!("invalid destination path in --files mapping: {spec}");
+            }
+            let mut normalized = PathBuf::new();
+            for comp in Path::new(trimmed).components() {
+                match comp {
+                    Component::CurDir => {}
+                    Component::Normal(seg) => normalized.push(seg),
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
+                        bail!("invalid destination path in --files mapping: {spec}");
+                    }
+                }
+            }
+            if src.is_file() && d.ends_with('/') {
+                let name = src.file_name().ok_or_else(|| {
+                    anyhow::anyhow!("cannot determine filename for {}", src.display())
+                })?;
+                normalized.push(name);
+            }
+            if normalized.components().count() == 0
+                || !normalized
+                    .components()
+                    .all(|c| matches!(c, Component::Normal(_)))
+            {
+                bail!("invalid destination path in --files mapping: {spec}");
+            }
+            normalized
         }
         None => {
             let name = src.file_name().ok_or_else(|| {
@@ -51,8 +77,15 @@ pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
 pub fn validate_aarch64_elf(path: &Path) -> Result<bool> {
     let mut f = fs::File::open(path).with_context(|| format!("open binary {}", path.display()))?;
     let mut hdr = [0u8; 64];
-    f.read_exact(&mut hdr)
-        .with_context(|| format!("read ELF header from {}", path.display()))?;
+    if let Err(err) = f.read_exact(&mut hdr) {
+        if err.kind() == std::io::ErrorKind::UnexpectedEof {
+            bail!(
+                "{} is too small to be a 64-bit AArch64 ELF executable (< 64 bytes). Build a static binary for {TARGET_TRIPLE}",
+                path.display()
+            );
+        }
+        return Err(err).with_context(|| format!("read ELF header from {}", path.display()));
+    }
 
     if !crate::policy::check_aarch64_elf_header(&hdr) {
         let e_machine = u16::from_le_bytes([hdr[18], hdr[19]]);
@@ -199,6 +232,128 @@ fn find_rust_lld_in_sysroot() -> Option<(PathBuf, bool)> {
     None
 }
 
+fn extract_pkg_bins(pkg: &serde_json::Value) -> Vec<String> {
+    let mut bins = Vec::new();
+    if let Some(targets) = pkg["targets"].as_array() {
+        for t in targets {
+            let is_bin = t["kind"]
+                .as_array()
+                .map(|kinds| kinds.iter().any(|k| k.as_str() == Some("bin")))
+                .unwrap_or(false);
+            if is_bin && let Some(name) = t["name"].as_str() {
+                bins.push(name.to_owned());
+            }
+        }
+    }
+    bins
+}
+
+fn select_cargo_bin_target(
+    meta: &serde_json::Value,
+    manifest_path: &Path,
+    bin_name_override: Option<&str>,
+) -> Result<(Option<String>, String)> {
+    if let Some(override_name) = bin_name_override {
+        validate_bin_name(override_name)?;
+    }
+
+    let canonical_manifest = manifest_path
+        .canonicalize()
+        .unwrap_or_else(|_| manifest_path.to_path_buf());
+    let packages = meta["packages"]
+        .as_array()
+        .ok_or_else(|| anyhow::anyhow!("missing packages array in cargo metadata"))?;
+
+    let direct_pkg = packages.iter().find(|pkg| {
+        pkg["manifest_path"].as_str().is_some_and(|mp| {
+            let p = PathBuf::from(mp);
+            p.canonicalize().unwrap_or(p) == canonical_manifest
+        })
+    });
+
+    if let Some(pkg) = direct_pkg {
+        let bin_targets = extract_pkg_bins(pkg);
+        let chosen_bin = match bin_name_override {
+            Some(name) => {
+                if !bin_targets.iter().any(|b| b == name) {
+                    let available = if bin_targets.is_empty() {
+                        "none".to_string()
+                    } else {
+                        bin_targets.join(", ")
+                    };
+                    bail!(
+                        "binary target {name:?} not found in {} (available: {available})",
+                        manifest_path.display()
+                    );
+                }
+                name.to_owned()
+            }
+            None => match bin_targets.len() {
+                0 => bail!("no binary target found in {}", manifest_path.display()),
+                1 => bin_targets[0].clone(),
+                _ => bail!(
+                    "multiple binary targets found ({}): pass --bin-name <NAME>",
+                    bin_targets.join(", ")
+                ),
+            },
+        };
+        validate_bin_name(&chosen_bin)?;
+        return Ok((None, chosen_bin));
+    }
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for pkg in packages {
+        let Some(pkg_name) = pkg["name"].as_str() else {
+            continue;
+        };
+        for bin in extract_pkg_bins(pkg) {
+            pairs.push((pkg_name.to_owned(), bin));
+        }
+    }
+
+    let (pkg_name, chosen_bin) = match bin_name_override {
+        Some(name) => {
+            let matches: Vec<&(String, String)> =
+                pairs.iter().filter(|(_, bin)| bin == name).collect();
+            match matches.len() {
+                0 => {
+                    let available = if pairs.is_empty() {
+                        "none".to_string()
+                    } else {
+                        pairs
+                            .iter()
+                            .map(|(_, b)| b.as_str())
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    };
+                    bail!(
+                        "binary target {name:?} not found in workspace {} (available: {available})",
+                        manifest_path.display()
+                    );
+                }
+                1 => (matches[0].0.clone(), matches[0].1.clone()),
+                _ => bail!(
+                    "multiple workspace packages define binary target {name:?}; pass --cargo-dir for a specific member crate"
+                ),
+            }
+        }
+        None => match pairs.len() {
+            0 => bail!("no binary target found in {}", manifest_path.display()),
+            1 => pairs[0].clone(),
+            _ => {
+                let names = pairs
+                    .iter()
+                    .map(|(_, b)| b.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                bail!("multiple binary targets found ({names}): pass --bin-name <NAME>");
+            }
+        },
+    };
+    validate_bin_name(&chosen_bin)?;
+    Ok((Some(pkg_name), chosen_bin))
+}
+
 fn cross_build_cargo(
     project_dir: &Path,
     bin_name_override: Option<&str>,
@@ -229,46 +384,16 @@ fn cross_build_cargo(
             .ok_or_else(|| anyhow::anyhow!("missing target_directory in cargo metadata"))?,
     );
 
-    let mut bin_targets: Vec<String> = Vec::new();
-    if let Some(packages) = meta["packages"].as_array() {
-        for pkg in packages {
-            if let Some(targets) = pkg["targets"].as_array() {
-                for t in targets {
-                    let is_bin = t["kind"]
-                        .as_array()
-                        .map(|kinds| kinds.iter().any(|k| k.as_str() == Some("bin")))
-                        .unwrap_or(false);
-                    if is_bin && let Some(name) = t["name"].as_str() {
-                        bin_targets.push(name.to_owned());
-                    }
-                }
-            }
-        }
-    }
-
-    let chosen_bin = match bin_name_override {
-        Some(name) => name.to_owned(),
-        None => match bin_targets.len() {
-            0 => bail!("no binary target found in {}", manifest_path.display()),
-            1 => bin_targets[0].clone(),
-            _ => bail!(
-                "multiple binary targets found ({}): pass --bin-name <NAME>",
-                bin_targets.join(", ")
-            ),
-        },
-    };
+    let (selected_package, chosen_bin) =
+        select_cargo_bin_target(&meta, &manifest_path, bin_name_override)?;
 
     let mut cmd = Command::new("cargo");
-    cmd.args([
-        "build",
-        "--release",
-        "--target",
-        TARGET_TRIPLE,
-        "--bin",
-        &chosen_bin,
-        "--manifest-path",
-    ])
-    .arg(&manifest_path);
+    cmd.args(["build", "--release", "--target", TARGET_TRIPLE]);
+    if let Some(ref pkg_name) = selected_package {
+        cmd.args(["-p", pkg_name]);
+    }
+    cmd.args(["--bin", &chosen_bin, "--manifest-path"])
+        .arg(&manifest_path);
 
     let has_linker_env = std::env::var("CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER").is_ok();
     if !has_linker_env && let Some((lld_path, has_target)) = find_rust_lld_in_sysroot() {
@@ -406,8 +531,23 @@ pub fn stage_demo_tree(
                         mapping.dest_rel.join(rel)
                     };
                     staged_samples.push(display_rel.to_string_lossy().replace('\\', "/"));
+                } else if entry.file_type().is_symlink() {
+                    eprintln!(
+                        "[cli2web] WARNING: skipping symlink in --files directory: {}",
+                        entry.path().display()
+                    );
+                } else {
+                    eprintln!(
+                        "[cli2web] WARNING: skipping non-regular entry in --files directory: {}",
+                        entry.path().display()
+                    );
                 }
             }
+        } else {
+            eprintln!(
+                "[cli2web] WARNING: skipping non-regular --files input: {}",
+                mapping.src.display()
+            );
         }
     }
 
@@ -490,5 +630,84 @@ mod tests {
 
         let ok = resolve_or_build_binary(Some(&bin), None, Some("my-tool")).unwrap();
         assert_eq!(ok.name, "my-tool");
+    }
+
+    #[test]
+    fn validate_elf_reports_clear_error_for_short_non_elf_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("short.sh");
+        fs::write(&script, b"#!/bin/sh\necho hi\n").unwrap();
+        let err = validate_aarch64_elf(&script).unwrap_err().to_string();
+        assert!(
+            err.contains("too small to be a 64-bit AArch64 ELF"),
+            "{err}"
+        );
+    }
+
+    #[test]
+    fn parse_file_mapping_normalizes_destinations_and_rejects_invalid_paths() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("a.txt");
+        fs::write(&file, "hello").unwrap();
+
+        let trailing = parse_file_mapping(&format!("{}:sub/", file.display())).unwrap();
+        assert_eq!(trailing.dest_rel, PathBuf::from("sub/a.txt"));
+
+        let root_slash = parse_file_mapping(&format!("{}:./", file.display())).unwrap();
+        assert_eq!(root_slash.dest_rel, PathBuf::from("a.txt"));
+
+        let dot_seg = parse_file_mapping(&format!("{}:./nested/./b.txt", file.display())).unwrap();
+        assert_eq!(dot_seg.dest_rel, PathBuf::from("nested/b.txt"));
+
+        for bad_dest in [".", "..", "sub/../b.txt", "/", "sub\\b.txt", "a\0b"] {
+            let spec = format!("{}:{bad_dest}", file.display());
+            assert!(
+                parse_file_mapping(&spec).is_err(),
+                "expected invalid destination error for {spec:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn select_cargo_bin_scopes_member_manifest_and_virtual_workspace() {
+        let dir = tempfile::tempdir().unwrap();
+        let member_a = dir.path().join("crates").join("member-a");
+        let member_b = dir.path().join("crates").join("member-b");
+        fs::create_dir_all(&member_a).unwrap();
+        fs::create_dir_all(&member_b).unwrap();
+        let manifest_a = member_a.join("Cargo.toml");
+        let manifest_b = member_b.join("Cargo.toml");
+        let root_manifest = dir.path().join("Cargo.toml");
+        fs::write(&manifest_a, "[package]\nname = \"member-a\"\n").unwrap();
+        fs::write(&manifest_b, "[package]\nname = \"member-b\"\n").unwrap();
+        fs::write(&root_manifest, "[workspace]\n").unwrap();
+
+        let meta = serde_json::json!({
+            "packages": [
+                {
+                    "name": "member-a",
+                    "manifest_path": manifest_a.display().to_string(),
+                    "targets": [{ "name": "tool-a", "kind": ["bin"] }]
+                },
+                {
+                    "name": "member-b",
+                    "manifest_path": manifest_b.display().to_string(),
+                    "targets": [{ "name": "tool-b", "kind": ["bin"] }]
+                }
+            ]
+        });
+
+        let (pkg, bin) = select_cargo_bin_target(&meta, &manifest_a, None).unwrap();
+        assert_eq!(pkg, None);
+        assert_eq!(bin, "tool-a");
+
+        assert!(select_cargo_bin_target(&meta, &manifest_a, Some("tool-b")).is_err());
+        assert!(select_cargo_bin_target(&meta, &manifest_a, Some("../bad")).is_err());
+
+        assert!(select_cargo_bin_target(&meta, &root_manifest, None).is_err());
+        let (ws_pkg, ws_bin) =
+            select_cargo_bin_target(&meta, &root_manifest, Some("tool-b")).unwrap();
+        assert_eq!(ws_pkg.as_deref(), Some("member-b"));
+        assert_eq!(ws_bin, "tool-b");
     }
 }

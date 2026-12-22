@@ -1,7 +1,8 @@
 use crate::disk::BuiltDiskFormat;
 use anyhow::{Context, Result};
+use std::borrow::Cow;
 use std::fs;
-use std::path::Path;
+use std::path::{Component, Path, PathBuf};
 
 fn truncate_chars(s: &str, max_chars: usize) -> String {
     let count = s.chars().count();
@@ -25,6 +26,49 @@ fn markdown_alt_escape(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('[', "\\[")
         .replace(']', "\\]")
+}
+
+fn markdown_url_escape(s: &str) -> String {
+    s.replace('(', "%28").replace(')', "%29")
+}
+
+fn default_preview_rel(out_dir: &Path) -> String {
+    let rel_dir: Cow<'_, Path> = if out_dir.is_relative() {
+        Cow::Borrowed(out_dir)
+    } else if let Ok(cwd) = std::env::current_dir()
+        && let Ok(stripped) = out_dir.strip_prefix(&cwd)
+    {
+        Cow::Borrowed(stripped)
+    } else if let Some(name) = out_dir.file_name() {
+        Cow::Owned(PathBuf::from(name))
+    } else {
+        Cow::Borrowed(Path::new(""))
+    };
+
+    let joined = rel_dir.join("preview.svg");
+    let mut parts: Vec<String> = Vec::new();
+    let mut leading_parents = 0usize;
+    for comp in joined.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if parts.pop().is_none() {
+                    leading_parents += 1;
+                }
+            }
+            Component::Normal(seg) => {
+                parts.push(seg.to_string_lossy().into_owned());
+            }
+            Component::RootDir | Component::Prefix(_) => {}
+        }
+    }
+    if leading_parents > 0 {
+        let mut prefix = vec!["..".to_string(); leading_parents];
+        prefix.extend(parts);
+        prefix.join("/")
+    } else {
+        format!("./{}", parts.join("/"))
+    }
 }
 
 pub struct PreviewConfig<'a> {
@@ -131,7 +175,7 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
   </g>
 
   <!-- Bottom caption -->
-  <text x="440" y="428" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14">Powered by unkernel (Linux on WebAssembly) · Packaged with cli2web</text>
+  <text x="440" y="428" text-anchor="middle" fill="#8b949e" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="14">Powered by unkernel (Linux on WebAssembly) | Packaged with cli2web</text>
 </svg>
 "##
     );
@@ -144,11 +188,15 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
     let preview_rel = if cfg.demo_url.is_some() {
         format!("{}/preview.svg", demo_url.trim_end_matches('/'))
     } else {
-        "./dist/preview.svg".to_string()
+        default_preview_rel(out_dir)
     };
 
     let title_md = markdown_alt_escape(cfg.title);
     let title_html = xml_escape(cfg.title);
+    let preview_md = markdown_url_escape(&preview_rel);
+    let demo_url_md = markdown_url_escape(demo_url);
+    let preview_html = xml_escape(&preview_rel);
+    let demo_url_html = xml_escape(demo_url);
     let disk_note = match cfg.disk_format {
         BuiltDiskFormat::Ext4 => "`demo.ext4` is fetched lazily with HTTP Range requests",
         BuiltDiskFormat::Tar => "`demo.tar` is extracted into guest tmpfs",
@@ -167,19 +215,19 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
 Paste this single line into your project's `README.md`:
 
 ```markdown
-[![Try {title_md} live in your browser]({preview_rel})]({demo_url})
+[![Try {title_md} live in your browser]({preview_md})]({demo_url_md})
 ```
 
 Or with a centered preview card and launch link:
 
 ```html
 <p align="center">
-  <a href="{demo_url}">
-    <img src="{preview_rel}" alt="Try {title_html} live in your browser" width="720" />
+  <a href="{demo_url_html}">
+    <img src="{preview_html}" alt="Try {title_html} live in your browser" width="720" />
   </a>
   <br />
-  <a href="{demo_url}"><strong>▶ Launch Interactive Browser Demo</strong></a>
-  · Powered by <a href="https://github.com/pithings/unkernel">unkernel</a> (Linux on WebAssembly)
+  <a href="{demo_url_html}"><strong>▶ Launch Interactive Browser Demo</strong></a>
+  | Powered by <a href="https://github.com/pithings/unkernel">unkernel</a> (Linux on WebAssembly)
 </p>
 ```
 
@@ -190,8 +238,10 @@ Upload the contents of this output directory to your `gh-pages` branch (or deplo
 "#,
         title_md = title_md,
         title_html = title_html,
-        preview_rel = preview_rel,
-        demo_url = demo_url,
+        preview_md = preview_md,
+        demo_url_md = demo_url_md,
+        preview_html = preview_html,
+        demo_url_html = demo_url_html,
         deploy_note = deploy_note,
     );
 
@@ -239,5 +289,65 @@ mod tests {
         assert!(!snippet.contains("demo.ext4"), "{snippet}");
         assert!(!snippet.contains("coi-serviceworker"), "{snippet}");
         assert!(snippet.contains("demo.tar"), "{snippet}");
+    }
+
+    #[test]
+    fn snippet_uses_out_dir_preview_path_and_escapes_url_attributes_and_parens() {
+        assert_eq!(default_preview_rel(Path::new("dist")), "./dist/preview.svg");
+        assert_eq!(
+            default_preview_rel(Path::new("./public/demo")),
+            "./public/demo/preview.svg"
+        );
+        assert_eq!(default_preview_rel(Path::new(".")), "./preview.svg");
+
+        let dir = tempfile::tempdir().unwrap();
+        let custom_out = dir.path().join("public-site");
+        fs::create_dir_all(&custom_out).unwrap();
+        generate_preview_and_snippet(
+            &PreviewConfig {
+                title: "demo",
+                description: "desc",
+                command: "demo",
+                demo_url: None,
+                sample_files: &[],
+                disk_format: BuiltDiskFormat::Tar,
+                include_coi: false,
+            },
+            &custom_out,
+        )
+        .unwrap();
+        let snippet_default = fs::read_to_string(custom_out.join("README-SNIPPET.md")).unwrap();
+        assert!(
+            snippet_default.contains("./public-site/preview.svg"),
+            "{snippet_default}"
+        );
+        assert!(
+            !snippet_default.contains("./dist/preview.svg"),
+            "{snippet_default}"
+        );
+
+        generate_preview_and_snippet(
+            &PreviewConfig {
+                title: "demo",
+                description: "desc",
+                command: "demo",
+                demo_url: Some("https://example.com/demo(v1)?a=1&b=\"2\""),
+                sample_files: &[],
+                disk_format: BuiltDiskFormat::Tar,
+                include_coi: false,
+            },
+            &custom_out,
+        )
+        .unwrap();
+        let snippet_escaped = fs::read_to_string(custom_out.join("README-SNIPPET.md")).unwrap();
+        assert!(
+            snippet_escaped.contains("https://example.com/demo%28v1%29?a=1&b=\"2\""),
+            "{snippet_escaped}"
+        );
+        assert!(
+            snippet_escaped
+                .contains(r#"href="https://example.com/demo(v1)?a=1&amp;b=&quot;2&quot;""#),
+            "{snippet_escaped}"
+        );
     }
 }

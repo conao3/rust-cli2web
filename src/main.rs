@@ -181,7 +181,7 @@ struct BuildBundleArgs {
     #[arg(long)]
     cargo_dir: Option<PathBuf>,
 
-    /// Binary target name (for multi-binary Cargo projects or custom name inside /demo/bin)
+    /// Guest filename in /demo/bin when used with --bin, or Cargo binary target name when used with --cargo-dir
     #[arg(long)]
     bin_name: Option<String>,
 
@@ -380,6 +380,22 @@ fn build_guest_command(name: &str, args: &[String]) -> String {
         .join(" ")
 }
 
+fn validate_http_url(flag: &str, raw: &str) -> Result<()> {
+    let rest = raw
+        .strip_prefix("https://")
+        .or_else(|| raw.strip_prefix("http://"));
+    let Some(rest) = rest else {
+        anyhow::bail!("invalid {flag} value {raw:?}: must start with http:// or https://");
+    };
+    let host = rest.split('/').next().unwrap_or("");
+    if host.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
+        anyhow::bail!(
+            "invalid {flag} value {raw:?}: must be a valid http:// or https:// URL without whitespace or control characters"
+        );
+    }
+    Ok(())
+}
+
 fn parse_guest_env(entries: &[String]) -> Result<BTreeMap<String, String>> {
     let mut env = BTreeMap::new();
     for entry in entries {
@@ -538,6 +554,12 @@ fn emit_output(out: &BuildBundleOutput, format: OutputFormat) -> Result<()> {
 }
 
 fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) -> Result<()> {
+    if let Some(ref url) = args.url {
+        validate_http_url("--url", url)?;
+    }
+    if let Some(ref repo) = args.repo {
+        validate_http_url("--repo", repo)?;
+    }
     let description = load_value(&args.description)?;
     let env = parse_guest_env(&args.guest_env)?;
     let resolved_bin = resolve_or_build_binary(
@@ -776,6 +798,26 @@ mod tests {
         let html = render_index("{{DESCRIPTION}} & demo", "{{COI_SCRIPT}}", "");
         assert!(html.contains("<title>{{DESCRIPTION}} &amp; demo - Browser Demo</title>"));
         assert!(html.contains(r#"content="{{COI_SCRIPT}}""#));
+    }
+
+    #[test]
+    fn http_url_validation_rejects_non_http_schemes_and_whitespace() {
+        assert!(validate_http_url("--url", "https://example.com/demo/").is_ok());
+        assert!(validate_http_url("--repo", "http://localhost:8080/repo").is_ok());
+        for bad in [
+            "javascript:alert(1)",
+            "data:text/html,hi",
+            "ftp://example.com",
+            "https://",
+            "https:///path",
+            "https://example.com/a b",
+            "https://example.com/a\nb",
+        ] {
+            assert!(
+                validate_http_url("--url", bad).is_err(),
+                "expected error for {bad:?}"
+            );
+        }
     }
 
     #[test]

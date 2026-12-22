@@ -242,7 +242,7 @@ html, body {
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 16px;
   padding: 6px 14px;
   background: var(--surface);
   border-top: 1px solid var(--border);
@@ -259,10 +259,6 @@ html, body {
 
 .footer a:hover {
   text-decoration: underline;
-}
-
-.sep {
-  opacity: 0.45;
 }
 
 .hidden {
@@ -296,6 +292,6 @@ html, body {
   .footer {
     padding: 5px 8px;
     font-size: 10.5px;
-    gap: 5px;
+    gap: 10px;
   }
 }

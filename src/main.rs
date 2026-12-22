@@ -22,14 +22,51 @@ const APP_JS_TEMPLATE: &str = include_str!("../assets/app.js");
 const STYLE_CSS_TEMPLATE: &str = include_str!("../assets/style.css");
 
 const COI_SCRIPT_BLOCK: &str = r#"<script>
-    window.coi = {
-      shouldRegister: () => !window.crossOriginIsolated && sessionStorage.getItem("cli2web_coi_reloaded") !== "1",
-      doReload: () => {
-        sessionStorage.setItem("cli2web_coi_reloaded", "1");
-        window.location.reload();
-      },
-      quiet: true
-    };
+    (() => {
+      if (window.crossOriginIsolated) {
+        try { sessionStorage.removeItem("cli2web_coi_reloaded"); } catch {}
+      }
+      let alreadyReloaded = false;
+      try { alreadyReloaded = sessionStorage.getItem("cli2web_coi_reloaded") === "1"; } catch {}
+      const canRegister = window.crossOriginIsolated === false && !alreadyReloaded && window.isSecureContext && !!navigator.serviceWorker;
+      let resolvePending;
+      if (canRegister) {
+        window.__cli2webCoiPending = new Promise((resolve) => {
+          resolvePending = resolve;
+          setTimeout(resolve, 1500);
+        });
+      }
+      let reloadScheduled = false;
+      window.coi = {
+        shouldRegister: () => canRegister,
+        doReload: () => {
+          if (reloadScheduled) return;
+          reloadScheduled = true;
+          try { sessionStorage.setItem("cli2web_coi_reloaded", "1"); } catch {}
+          const finishReload = () => window.location.reload();
+          if (navigator.serviceWorker && !navigator.serviceWorker.controller) {
+            let reloaded = false;
+            const once = () => {
+              if (reloaded) return;
+              reloaded = true;
+              finishReload();
+            };
+            navigator.serviceWorker.addEventListener("controllerchange", once, { once: true });
+            setTimeout(once, 800);
+          } else {
+            finishReload();
+          }
+        },
+        quiet: true
+      };
+      if (canRegister) {
+        navigator.serviceWorker.ready.then(() => {
+          if (!reloadScheduled && resolvePending) setTimeout(resolvePending, 150);
+        }).catch(() => {
+          if (resolvePending) resolvePending();
+        });
+      }
+    })();
   </script>
   <script src="./coi-serviceworker.min.js"></script>"#;
 

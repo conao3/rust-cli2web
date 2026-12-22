@@ -71,8 +71,6 @@ jobs:
           read -ra files <<< "$VERSION_FILES"
           git commit -m "Bump version to $VERSION" -- "${files[@]}"
       - name: Verify crate
-        env:
-          LEANFRAN_OFFLINE: "1"
         run: nix develop --command cargo publish --locked --dry-run
       - name: Bundle the version commit
         run: git bundle create "$RUNNER_TEMP/release.bundle" "$GITHUB_SHA..HEAD"
@@ -139,7 +137,6 @@ jobs:
         run: nix develop --command cargo publish --locked
         env:
           CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
-          LEANFRAN_OFFLINE: "1"
 
   github-release:
     name: Create GitHub Release

@@ -63,7 +63,19 @@
           packages.default = pkgs.rustPlatform.buildRustPackage {
             pname = "cli2web";
             version = (builtins.fromTOML (builtins.readFile ./Cargo.toml)).package.version;
-            src = pkgs.lib.cleanSource ./.;
+            src = pkgs.lib.fileset.toSource {
+              root = ./.;
+              fileset = pkgs.lib.fileset.unions [
+                ./Cargo.toml
+                ./Cargo.lock
+                ./build.rs
+                ./src
+                ./assets
+                ./.leanfran/rust/cache
+                ./LICENSE
+                ./README.md
+              ];
+            };
             cargoLock.lockFile = ./Cargo.lock;
             nativeBuildInputs = [
               pkgs.cmake
@@ -73,14 +85,13 @@
             buildInputs = [
               pkgs.aws-lc
             ];
-            LEANFRAN_OFFLINE = "1";
             postInstall = ''
               wrapProgram "$out/bin/cli2web" \
                 --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.e2fsprogs ]}
             '';
             meta = {
               description = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel";
-              homepage = "https://github.com/conao3/rust-cli2web";
+              homepage = "https://conao3.github.io/rust-cli2web/";
               license = pkgs.lib.licenses.asl20;
               mainProgram = "cli2web";
               platforms = pkgs.lib.platforms.unix;

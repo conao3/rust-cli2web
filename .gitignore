@@ -2,7 +2,6 @@
 /result
 /dist
 /.claude-dev
-/lean/.lake
 /audit/.lake
 /examples/demo-tui/target
 /examples/demo-tui/dist

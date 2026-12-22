@@ -9,16 +9,13 @@ repository = "https://github.com/conao3/rust-cli2web"
 readme = "README.md"
 keywords = ["cli", "tui", "wasm", "unkernel", "github-pages"]
 categories = ["command-line-utilities", "development-tools", "web-programming"]
-exclude = [
-    "audit/",
-    "docs/",
-    "examples/",
-    ".githooks/",
-    ".github/",
-    "flake.nix",
-    "flake.lock",
-    "Makefile",
-    "rustfmt.toml",
+include = [
+    "src/**",
+    "assets/**",
+    "build.rs",
+    ".leanfran/rust/cache/**",
+    "LICENSE",
+    "README.md",
 ]
 
 [dependencies]

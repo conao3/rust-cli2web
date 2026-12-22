@@ -31,4 +31,4 @@ to `da091b2d76c449ecb2894de1e7f9650c5a2edb0f` and treats warnings as errors.
 
 - `nix develop --command make check`: runs `nix fmt -- --ci`, `leanfran --lang rust sync`, `lake -d .leanfran/rust/workspace build LeanRustEmbed --wfail`, Leankeel, `cargo clippy --all-targets -- -D warnings`, clean diff/untracked check on `.leanfran` and `leanfran.manifest.json`, and `cargo test`.
 - `nix develop --command make audit`: runs `leanfran --lang rust sync` and `lake -d audit build --wfail` (leanassay `#assay` mutation checks; local only, not in CI).
-- `nix build`: builds the offline `buildRustPackage` derivation (`LEANFRAN_OFFLINE=1`).
+- `nix build`: builds the offline `buildRustPackage` derivation.

@@ -217,6 +217,7 @@ async function spawnTerminalSession(mode) {
 
   const myBootId = state.bootId;
   const mySpawnId = ++state.spawnId;
+  let spawned = false;
   state.spawning = true;
   state.spawningBootId = myBootId;
   setButtonsEnabled(false);
@@ -292,12 +293,13 @@ async function spawnTerminalSession(mode) {
     })();
 
     setStatus("running", "Ready", true);
+    spawned = true;
     term.focus();
   } finally {
     if (myBootId === state.bootId && mySpawnId === state.spawnId) {
       state.spawning = false;
       state.spawningBootId = 0;
-      if (state.vm && (state.status === "running" || state.status === "exited")) {
+      if (spawned && state.vm && (state.status === "running" || state.status === "exited")) {
         setButtonsEnabled(true);
       }
     }

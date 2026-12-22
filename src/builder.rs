@@ -330,6 +330,13 @@ fn copy_sample(src: &Path, dst: &Path) -> Result<()> {
     }
     fs::copy(src, dst)
         .with_context(|| format!("copy sample {} to {}", src.display(), dst.display()))?;
+    let src_mode = fs::metadata(src)
+        .with_context(|| format!("stat sample {}", src.display()))?
+        .permissions()
+        .mode();
+    let normalized_mode = if src_mode & 0o111 != 0 { 0o755 } else { 0o644 };
+    fs::set_permissions(dst, fs::Permissions::from_mode(normalized_mode))
+        .with_context(|| format!("set permissions on {}", dst.display()))?;
     Ok(())
 }
 

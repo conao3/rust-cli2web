@@ -2,7 +2,7 @@ use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use cli2web::assets::{copy_vendor_assets, default_cache_dir, resolve_all};
 use cli2web::builder::{parse_file_mapping, resolve_or_build_binary, stage_demo_tree};
-use cli2web::disk::{DiskFormatArg, build_disk_image};
+use cli2web::disk::{BuiltDiskFormat, DiskFormatArg, build_disk_image};
 use cli2web::licenses::write_licenses;
 use cli2web::policy::{model as policy_model, nat_from_u64, nat_to_u64};
 use cli2web::preview::{PreviewConfig, generate_preview_and_snippet};
@@ -426,6 +426,52 @@ fn render_index(title: &str, description: &str, coi_block: &str) -> String {
     rendered
 }
 
+fn remove_managed_path(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.is_dir() {
+                fs::remove_dir_all(path)
+                    .with_context(|| format!("remove stale directory {}", path.display()))?;
+            } else {
+                fs::remove_file(path)
+                    .with_context(|| format!("remove stale file {}", path.display()))?;
+            }
+            Ok(())
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(err).with_context(|| format!("inspect {}", path.display())),
+    }
+}
+
+fn collect_managed_bundle_files(
+    out_dir: &Path,
+    disk_filename: &str,
+    include_coi: bool,
+) -> Result<Vec<PathBuf>> {
+    let mut files = vec![
+        out_dir.join(disk_filename),
+        out_dir.join("index.html"),
+        out_dir.join("app.js"),
+        out_dir.join("style.css"),
+        out_dir.join("config.json"),
+        out_dir.join("preview.svg"),
+        out_dir.join("README-SNIPPET.md"),
+        out_dir.join("THIRD-PARTY.md"),
+    ];
+    if include_coi {
+        files.push(out_dir.join("coi-serviceworker.min.js"));
+    }
+    for subdir in ["vendor", "licenses"] {
+        for entry in WalkDir::new(out_dir.join(subdir)).sort_by_file_name() {
+            let entry = entry?;
+            if entry.file_type().is_file() {
+                files.push(entry.into_path());
+            }
+        }
+    }
+    Ok(files)
+}
+
 fn gzip_size(path: &Path) -> Result<u64> {
     #[derive(Default)]
     struct CompressedSize(u64);
@@ -545,6 +591,16 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
     fs::create_dir_all(&args.out)
         .with_context(|| format!("create output dir {}", args.out.display()))?;
     let built_disk = build_disk_image(staging.path(), &args.out, args.disk_format)?;
+    let stale_disk = match built_disk.format {
+        BuiltDiskFormat::Ext4 => args.out.join("demo.tar"),
+        BuiltDiskFormat::Tar => args.out.join("demo.ext4"),
+    };
+    remove_managed_path(&stale_disk)?;
+    if !include_coi {
+        remove_managed_path(&args.out.join("coi-serviceworker.min.js"))?;
+    }
+    remove_managed_path(&args.out.join("vendor"))?;
+    remove_managed_path(&args.out.join("licenses"))?;
     copy_vendor_assets(&assets, &args.out)?;
     write_licenses(&assets, &args.out)?;
 
@@ -591,14 +647,14 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
         &args.out,
     )?;
 
+    let managed_files = collect_managed_bundle_files(&args.out, &built_disk.filename, include_coi)?;
     let mut total_raw = 0u64;
     let mut total_gz = 0u64;
-    for entry in WalkDir::new(&args.out) {
-        let entry = entry?;
-        if entry.file_type().is_file() {
-            total_raw += entry.metadata()?.len();
-            total_gz += gzip_size(entry.path())?;
-        }
+    for path in &managed_files {
+        total_raw += fs::metadata(path)
+            .with_context(|| format!("stat {}", path.display()))?
+            .len();
+        total_gz += gzip_size(path)?;
     }
 
     let report = BuildBundleOutput {

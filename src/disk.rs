@@ -58,13 +58,27 @@ fn dir_data_bytes(root: &Path) -> Result<(u64, u64)> {
     Ok((total_bytes, entry_count))
 }
 
+fn is_mkfs_out_of_space(stderr: &str) -> bool {
+    let lower = stderr.to_ascii_lowercase();
+    [
+        "enospc",
+        "no space left",
+        "could not allocate",
+        "not enough space",
+        "filesystem too small",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+}
+
 fn run_mkfs_ext4(
     staging_dir: &Path,
     out_path: &Path,
     size_kib: u64,
 ) -> Result<std::process::Output> {
     if out_path.exists() {
-        fs::remove_file(out_path).ok();
+        fs::remove_file(out_path)
+            .with_context(|| format!("remove existing {}", out_path.display()))?;
     }
     Command::new("mkfs.ext4")
         .args([
@@ -76,6 +90,8 @@ fn run_mkfs_ext4(
             "4096",
             "-m",
             "0",
+            "-E",
+            "root_owner=0:0",
             "-O",
             "^has_journal,^metadata_csum",
             "-d",
@@ -92,15 +108,21 @@ fn build_ext4(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
     let size_kib = crate::policy::compute_ext4_size_kib(data_bytes, entries);
 
     let out_path = out_dir.join("demo.ext4");
-    let mut output = run_mkfs_ext4(staging_dir, &out_path, size_kib)?;
+    let output = run_mkfs_ext4(staging_dir, &out_path, size_kib)?;
     if !output.status.success() {
-        // Retry once with 2x headroom in case of many small files / deep dirs.
+        let first_stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
+        if !is_mkfs_out_of_space(&first_stderr) {
+            bail!("mkfs.ext4 failed: {first_stderr}");
+        }
+        // Retry once with 2x headroom in case of many small files or deep directories.
         let retry_kib = (size_kib * 2).max(4096);
-        output = run_mkfs_ext4(staging_dir, &out_path, retry_kib)?;
-        if !output.status.success() {
+        let retry_output = run_mkfs_ext4(staging_dir, &out_path, retry_kib)?;
+        if !retry_output.status.success() {
+            let retry_stderr = String::from_utf8_lossy(&retry_output.stderr)
+                .trim()
+                .to_owned();
             bail!(
-                "mkfs.ext4 failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                "mkfs.ext4 failed on initial attempt ({size_kib} KiB): {first_stderr}; retry ({retry_kib} KiB) also failed: {retry_stderr}"
             );
         }
     }
@@ -119,6 +141,7 @@ fn build_tar(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
     let file =
         fs::File::create(&out_path).with_context(|| format!("create {}", out_path.display()))?;
     let mut builder = tar::Builder::new(file);
+    builder.mode(tar::HeaderMode::Deterministic);
 
     for entry in WalkDir::new(staging_dir).sort_by_file_name() {
         let entry = entry?;
@@ -127,7 +150,15 @@ fn build_tar(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
             continue;
         }
         if entry.file_type().is_dir() {
-            builder.append_dir(rel, entry.path())?;
+            let mut header = tar::Header::new_gnu();
+            header.set_entry_type(tar::EntryType::Directory);
+            header.set_size(0);
+            header.set_mode(0o755);
+            header.set_mtime(0);
+            header.set_uid(0);
+            header.set_gid(0);
+            header.set_cksum();
+            builder.append_data(&mut header, rel, &mut std::io::empty())?;
         } else if entry.file_type().is_file() {
             let mut f = fs::File::open(entry.path())?;
             let meta = f.metadata()?;
@@ -176,5 +207,21 @@ pub fn build_disk_image(
                 build_tar(staging_dir, out_dir)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn mkfs_out_of_space_classifier_matches_capacity_errors_only() {
+        assert!(is_mkfs_out_of_space(
+            "populate_fs: Could not allocate block in ext2 filesystem"
+        ));
+        assert!(is_mkfs_out_of_space("mkfs.ext4: No space left on device"));
+        assert!(is_mkfs_out_of_space("ENOSPC while writing inode"));
+        assert!(!is_mkfs_out_of_space("mkfs.ext4: Permission denied"));
+        assert!(!is_mkfs_out_of_space("mkfs.ext4: invalid option -- z"));
     }
 }

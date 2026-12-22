@@ -209,7 +209,7 @@ struct BuildBundleArgs {
     #[arg(long, value_enum, default_value_t = AfterExitMode::Shell)]
     after_exit: AfterExitMode,
 
-    /// Page and preview title (default: primary binary name)
+    /// Page and preview title (default: primary binary name; supports file://)
     #[arg(long)]
     title: Option<String>,
 

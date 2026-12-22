@@ -1,4 +1,7 @@
-use crate::assets::{COI_ASSET, ResolvedAssets, UNKERNEL_ASSET, XTERM_ASSET, XTERM_FIT_ASSET};
+use crate::assets::{
+    COI_ASSET, ResolvedAssets, UNKERNEL_ASSET, UNKERNEL_BUSYBOX_VERSION, UNKERNEL_LINUX_VERSION,
+    XTERM_ASSET, XTERM_FIT_ASSET, is_verified_pinned_unkernel_dir, read_unkernel_package_version,
+};
 use anyhow::{Context, Result};
 use std::fs;
 use std::path::Path;
@@ -20,10 +23,11 @@ pub fn write_licenses(assets: &ResolvedAssets, out_dir: &Path) -> Result<()> {
         .unwrap_or_else(|_| "MIT License (see https://github.com/xtermjs/xterm.js)".to_string());
     let xterm_fit_license = fs::read_to_string(assets.xterm_fit_dir.join("LICENSE"))
         .unwrap_or_else(|_| "MIT License (see https://github.com/xtermjs/xterm.js)".to_string());
-    let coi_license = assets
-        .coi_dir
-        .as_ref()
-        .and_then(|d| fs::read_to_string(d.join("LICENSE")).ok());
+    let coi_license = assets.coi_dir.as_ref().map(|d| {
+        fs::read_to_string(d.join("LICENSE")).unwrap_or_else(|_| {
+            "MIT License (see https://github.com/gzuidhof/coi-serviceworker)".to_string()
+        })
+    });
     let upstream_third_party = fs::read_to_string(&unkernel_third_party_src).unwrap_or_default();
 
     let mut md = String::new();
@@ -34,24 +38,36 @@ pub fn write_licenses(assets: &ResolvedAssets, out_dir: &Path) -> Result<()> {
          included in this generated bundle are fetched separately and retain their own licenses below.\n\n",
     );
 
+    let unkernel_package_line = if is_verified_pinned_unkernel_dir(&assets.unkernel_dir) {
+        format!(
+            "- **Package**: `unkernel@{}` (<https://github.com/pithings/unkernel>)\n",
+            UNKERNEL_ASSET.version
+        )
+    } else {
+        let detected = read_unkernel_package_version(&assets.unkernel_dir);
+        let ver = detected.as_deref().unwrap_or("unknown");
+        format!(
+            "- **Package**: `unkernel@{ver}` (local `--unkernel-dir` override; pinned default is `unkernel@{}`; <https://github.com/pithings/unkernel>)\n",
+            UNKERNEL_ASSET.version
+        )
+    };
+
     md.push_str(
         "## 1. unkernel: Linux Kernel & Base Initramfs (`vendor/unkernel/unkernel.wasm`)\n\n",
     );
+    md.push_str(&unkernel_package_line);
     md.push_str(&format!(
-        "- **Package**: `unkernel@{}` (<https://github.com/pithings/unkernel>)\n",
-        UNKERNEL_ASSET.version
+        "- **License**: **GPL-2.0-only** (Linux {UNKERNEL_LINUX_VERSION} kernel and BusyBox {UNKERNEL_BUSYBOX_VERSION} base initramfs are GPL-2.0-only; unkernel's own glue code is GPL-2.0-or-later)\n"
     ));
-    md.push_str("- **License**: **GPL-2.0-or-later** (Linux 7.3 kernel + BusyBox 1.37.0 base initramfs + kwemu)\n");
     md.push_str("- **License Text**: [licenses/GPL-2.0.txt](./licenses/GPL-2.0.txt)\n");
-    md.push_str("- **Corresponding Source**: <https://github.com/pithings/unkernel> (exact build scripts, patches, and pinned upstream versions for Linux 7.3 and BusyBox 1.37.0)\n\n");
+    md.push_str(&format!(
+        "- **Corresponding Source**: <https://github.com/pithings/unkernel> (exact build scripts, patches, and pinned upstream versions for Linux {UNKERNEL_LINUX_VERSION} and BusyBox {UNKERNEL_BUSYBOX_VERSION})\n\n"
+    ));
 
     md.push_str(
         "## 2. unkernel Browser SDK (`vendor/unkernel/web.mjs`, `vendor/unkernel/_chunks/`)\n\n",
     );
-    md.push_str(&format!(
-        "- **Package**: `unkernel@{}` (<https://github.com/pithings/unkernel>)\n",
-        UNKERNEL_ASSET.version
-    ));
+    md.push_str(&unkernel_package_line);
     md.push_str("- **License**: **MIT**\n");
     md.push_str("- **License Text**: [licenses/UNKERNEL-MIT.txt](./licenses/UNKERNEL-MIT.txt)\n\n");
 

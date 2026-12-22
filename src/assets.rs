@@ -29,6 +29,9 @@ pub const UNKERNEL_ASSET: NpmAssetSpec = NpmAssetSpec {
     sha256: "8171889657a74a951d824f1bc9ab8b0347b3f124aa313a3cf4f6acd64ec75a74",
 };
 
+pub const UNKERNEL_LINUX_VERSION: &str = "7.3";
+pub const UNKERNEL_BUSYBOX_VERSION: &str = "1.37.0";
+
 pub const XTERM_ASSET: NpmAssetSpec = NpmAssetSpec {
     id: "xterm",
     package_name: "@xterm/xterm",
@@ -251,6 +254,18 @@ pub fn ensure_asset_with_limit(
     Ok(package)
 }
 
+pub fn read_unkernel_package_version(dir: &Path) -> Option<String> {
+    let raw = fs::read_to_string(dir.join("package.json")).ok()?;
+    let parsed: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    parsed["version"].as_str().map(str::to_owned)
+}
+
+pub fn is_verified_pinned_unkernel_dir(dir: &Path) -> bool {
+    dir.parent()
+        .and_then(|parent| fs::read_to_string(parent.join(".cli2web-verified")).ok())
+        .is_some_and(|sha| sha.trim() == UNKERNEL_ASSET.sha256)
+}
+
 pub fn resolve_all(
     cache_dir: &Path,
     unkernel_override: Option<&Path>,
@@ -259,6 +274,22 @@ pub fn resolve_all(
     let unkernel_dir = match unkernel_override {
         Some(path) => {
             validate_unkernel_package_dir(path)?;
+            match read_unkernel_package_version(path) {
+                Some(ref ver) if ver != UNKERNEL_ASSET.version => {
+                    eprintln!(
+                        "[cli2web] WARNING: --unkernel-dir package version `{ver}` differs from pinned `unkernel@{}`.",
+                        UNKERNEL_ASSET.version
+                    );
+                }
+                None => {
+                    eprintln!(
+                        "[cli2web] WARNING: --unkernel-dir at {} has no readable package.json version (pinned default is `unkernel@{}`).",
+                        path.display(),
+                        UNKERNEL_ASSET.version
+                    );
+                }
+                Some(_) => {}
+            }
             path.to_path_buf()
         }
         None => ensure_asset(cache_dir, UNKERNEL_ASSET)?,
@@ -359,7 +390,9 @@ fn resolve_reachable_unkernel_modules(unkernel_dist: &Path) -> Result<Vec<PathBu
             .with_context(|| format!("read unkernel module {}", full_path.display()))?;
         let parent = rel.parent().unwrap_or_else(|| Path::new(""));
         for spec in extract_relative_chunk_imports(&content) {
-            let target_rel = normalize_dist_rel(parent, &spec)?;
+            let Ok(target_rel) = normalize_dist_rel(parent, &spec) else {
+                continue;
+            };
             if !target_rel.starts_with("_chunks") {
                 continue;
             }
@@ -445,6 +478,7 @@ mod tests {
             r#"
             import { a } from "./_chunks/core.mjs";
             const gl = new URL("./virgl.mjs", import.meta.url);
+            const unrelated = "../outside.mjs";
             async function vk() { return import('./_chunks/vk-host.mjs'); }
             "#,
         )

@@ -48,6 +48,8 @@ Browser terminal UI running `demo-tui` inside xterm.js with sample data (`exampl
 
 ## Quick start
 
+Clone your Cargo project (or clone this repository to try `./examples/demo-tui`) with `cargo` and the static musl target installed (`rustup target add aarch64-unknown-linux-musl`), or pass a pre-built static binary via `--bin`:
+
 ```sh
 nix run github:conao3/rust-cli2web -- bundle build-bundle \
   --cargo-dir ./examples/demo-tui \
@@ -63,23 +65,31 @@ After: `cli2web` writes a static GitHub Pages bundle and a one-line Markdown sni
 
 ```json
 {
-  "OutputDir": "dist",
+  "OutputDir": "./dist",
   "BinaryName": "demo-tui",
+  "BinaryPath": "./examples/demo-tui/target/aarch64-unknown-linux-musl/release/demo-tui",
+  "StaticBinary": true,
+  "StartupCommand": "/demo/bin/demo-tui",
+  "GuestDiskPath": "./dist/demo.ext4",
   "GuestDiskFormat": "ext4",
+  "GuestDiskBytes": 2883584,
+  "SampleFileCount": 3,
   "WorkerMode": "auto",
   "CoiEnabled": true,
+  "Cpus": 1,
+  "MemoryMib": 256,
   "BundleRawBytes": 17638400,
   "BundleGzipBytes": 5998000,
-  "PreviewSvgPath": "dist/preview.svg",
-  "ReadmeSnippetPath": "dist/README-SNIPPET.md",
-  "ThirdPartyPath": "dist/THIRD-PARTY.md"
+  "PreviewSvgPath": "./dist/preview.svg",
+  "ReadmeSnippetPath": "./dist/README-SNIPPET.md",
+  "ThirdPartyPath": "./dist/THIRD-PARTY.md"
 }
 ```
 
 Preview locally with HTTP Range (`206 Partial Content`) support:
 
 ```sh
-nix run . -- server start-server --dir ./dist --port 8080
+nix run github:conao3/rust-cli2web -- server start-server --dir ./dist --port 8080
 ```
 
 ## CLI
@@ -94,7 +104,7 @@ Key parameters:
 
 - `--bin <PATH>`: Pre-built static `aarch64-unknown-linux-musl` ELF executable. The builder checks the 64-bit little-endian AArch64 header and program header table, and warns if a dynamic interpreter is present.
 - `--cargo-dir <DIR>`: Cross-build a Cargo project for `aarch64-unknown-linux-musl` when `--bin` is omitted (uses `rust-lld` automatically when available).
-- `--bin-name <NAME>`: Target binary name inside `/demo/bin`.
+- `--bin-name <NAME>`: Guest filename inside `/demo/bin` when used with `--bin`, or Cargo binary target name when used with `--cargo-dir`.
 - `--extra-bins <PATH...>`: Additional static AArch64 binaries to place in `/demo/bin`.
 - `--files <SRC[:DEST]...>`: Sample files or directories placed under `/demo/work`.
 - `--cmd <COMMAND>`: Startup shell command executed in the guest PTY (supports `file://` and `file:///dev/stdin`).
@@ -104,7 +114,9 @@ Key parameters:
 - `--disk-format auto|ext4|tar`: Generate a compact journal-less `demo.ext4` (fetched lazily via HTTP Range with `ignoreValidator: true` for GitHub Pages and mounted under a writable `tmpfs` OverlayFS), or pure-Rust `demo.tar` via 9p when `mkfs.ext4` is unavailable.
 - `--worker auto|worker|worker-no-coi|main`, `--coi` / `--no-coi`: Configure Web Worker execution and `coi-serviceworker` cross-origin isolation.
 - `--memory <MIB>`, `--cpus <N>`: Guest memory (default 256 MiB) and CPU count (clamped to `1..=16`).
-- `--title <TEXT>`, `--description <TEXT|file://...>`, `--url <URL>`, `--repo <URL>`, `--out <DIR>`.
+- `--title <TEXT|file://...>`, `--description <TEXT|file://...>`, `--url <URL>`, `--repo <URL>`, `--out <DIR>`: Metadata and output options (`--title` and `--description` accept `file://` and `file:///dev/stdin`; `--url` and `--repo` must start with `http://` or `https://`).
+- `--cache-dir <DIR>`: Override the asset cache directory (precedence: `--cache-dir`, `CLI2WEB_CACHE_DIR`, `$XDG_CACHE_HOME/cli2web`, `$HOME/.cache/cli2web`, then `<temp_dir>/cli2web-cache`).
+- `--unkernel-dir <DIR>`: Use a local extracted `unkernel` npm package directory instead of downloading the pinned tarball.
 
 ### `server start-server`
 
@@ -118,18 +130,18 @@ Serves a generated directory over HTTP/1.1 with single-byte-range `GET` support 
 
 | File | Purpose |
 | --- | --- |
-| `index.html`, `app.js`, `style.css`, `config.json` | Self-contained terminal UI with Run, Shell, Reset buttons, boot status, and license links |
+| `index.html`, `app.js`, `style.css`, `config.json` | Self-contained terminal UI with `Restart demo`, `Shell`, and `Reset VM` buttons, boot status, and license links |
 | `demo.ext4` or `demo.tar` | Guest disk image holding `/demo/bin/<tool>` and `/demo/work/<samples>` |
 | `coi-serviceworker.min.js` | Enables COOP/COEP headers on GitHub Pages for `SharedArrayBuffer` transport |
-| `vendor/unkernel/` | Pinned `unkernel.wasm` (Linux 7.3 + BusyBox 1.37.0, GPL-2.0-or-later) and `web.mjs` SDK (MIT) |
+| `vendor/unkernel/` | Pinned `unkernel.wasm` (Linux 7.3 + BusyBox 1.37.0, GPL-2.0-only; unkernel glue GPL-2.0-or-later) and `web.mjs` SDK (MIT) |
 | `vendor/xterm/` | Pinned `@xterm/xterm` and `@xterm/addon-fit` ES modules (MIT) |
 | `preview.svg`, `README-SNIPPET.md` | Clickable terminal preview card with play button overlay and one-line README snippet |
 | `THIRD-PARTY.md`, `licenses/` | Full third-party license texts and upstream source references |
 
 ## License separation
 
-- `rust-cli2web` source code and crate are licensed under **Apache-2.0** ([LICENSE](LICENSE)) and contain zero GPL-licensed code or binaries.
-- At build time, `cli2web` downloads pinned npm tarballs (`unkernel`, `@xterm/xterm`, `@xterm/addon-fit`, `coi-serviceworker`), verifies their SHA-256 digests, caches them under `~/.cache/cli2web`, and writes `THIRD-PARTY.md`, `licenses/GPL-2.0.txt`, and `licenses/UNKERNEL-MIT.txt` into the generated output directory alongside footer links in `index.html`.
+- `cli2web` source code and crate are licensed under **Apache-2.0** ([LICENSE](LICENSE)) and contain zero GPL-licensed code or binaries.
+- At build time, `cli2web` downloads pinned npm tarballs (`unkernel`, `@xterm/xterm`, `@xterm/addon-fit`, `coi-serviceworker`), verifies their SHA-256 digests, caches them in the local asset cache (`CLI2WEB_CACHE_DIR`, `$XDG_CACHE_HOME/cli2web`, `$HOME/.cache/cli2web`, or `<temp_dir>/cli2web-cache`), and writes `THIRD-PARTY.md`, `licenses/GPL-2.0.txt`, and `licenses/UNKERNEL-MIT.txt` into the generated output directory alongside footer links in `index.html`.
 
 ## Formal verification
 

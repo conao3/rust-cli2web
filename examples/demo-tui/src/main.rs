@@ -66,6 +66,38 @@ fn load_workspace_files() -> Vec<(String, String)> {
         .collect()
 }
 
+struct TerminalGuard {
+    terminal: Terminal<CrosstermBackend<io::Stdout>>,
+}
+
+impl TerminalGuard {
+    fn enter() -> io::Result<Self> {
+        enable_raw_mode()?;
+        let mut stdout = io::stdout();
+        if let Err(err) = execute!(stdout, EnterAlternateScreen) {
+            let _ = disable_raw_mode();
+            return Err(err);
+        }
+        let backend = CrosstermBackend::new(stdout);
+        match Terminal::new(backend) {
+            Ok(terminal) => Ok(Self { terminal }),
+            Err(err) => {
+                let _ = execute!(io::stdout(), LeaveAlternateScreen);
+                let _ = disable_raw_mode();
+                Err(err)
+            }
+        }
+    }
+}
+
+impl Drop for TerminalGuard {
+    fn drop(&mut self) {
+        let _ = disable_raw_mode();
+        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _ = self.terminal.show_cursor();
+    }
+}
+
 fn main() -> io::Result<()> {
     let args: Vec<String> = env::args().collect();
     if args.iter().any(|a| a == "--probe" || a == "-p") {
@@ -89,16 +121,12 @@ fn main() -> io::Result<()> {
     let mut probe_output = run_probe_command();
     let mut run_count: u32 = 1;
 
-    enable_raw_mode()?;
-    let mut stdout = io::stdout();
-    execute!(stdout, EnterAlternateScreen)?;
-    let backend = CrosstermBackend::new(stdout);
-    let mut terminal = Terminal::new(backend)?;
+    let mut guard = TerminalGuard::enter()?;
 
     let res = (|| -> io::Result<()> {
         loop {
-            let size = terminal.size()?;
-            terminal.draw(|f| {
+            let size = guard.terminal.size()?;
+            guard.terminal.draw(|f| {
                 let outer = Layout::default()
                     .direction(Direction::Vertical)
                     .constraints([
@@ -238,9 +266,7 @@ fn main() -> io::Result<()> {
         Ok(())
     })();
 
-    disable_raw_mode()?;
-    execute!(terminal.backend_mut(), LeaveAlternateScreen)?;
-    terminal.show_cursor()?;
+    drop(guard);
 
     if let Err(err) = res {
         eprintln!("demo-tui error: {err}");

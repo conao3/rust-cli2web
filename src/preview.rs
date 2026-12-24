@@ -91,9 +91,7 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
     let desc_short = truncate_chars(desc_raw, 64);
     let cmd_short = truncate_chars(cfg.command, 50);
 
-    let files_raw = if cfg.sample_files.is_empty() {
-        "README.txt".to_string()
-    } else {
+    let files_raw = {
         let shown: Vec<&str> = cfg
             .sample_files
             .iter()
@@ -112,6 +110,22 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
     let desc = xml_escape(&desc_short);
     let cmd = xml_escape(&cmd_short);
     let files_line = xml_escape(&files_short);
+    let (listing, cmd_y) = if cfg.sample_files.is_empty() {
+        (String::new(), 148)
+    } else {
+        (
+            format!(
+                r##"    <text x="46" y="148">
+      <tspan fill="#58a6ff">/demo/work</tspan>
+      <tspan fill="#8b949e"> $ </tspan>
+      <tspan fill="#e6edf3">ls</tspan>
+    </text>
+    <text x="46" y="178" fill="#79c0ff">{files_line}</text>
+"##
+            ),
+            218,
+        )
+    };
 
     let svg = format!(
         r##"<svg xmlns="http://www.w3.org/2000/svg" width="880" height="460" viewBox="0 0 880 460" role="img" aria-label="{title} live browser terminal demo">
@@ -151,13 +165,7 @@ pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> 
   <!-- Simulated terminal text -->
   <g font-family="ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace" font-size="17">
     <text x="46" y="112" fill="#8b949e"># {desc}</text>
-    <text x="46" y="148">
-      <tspan fill="#58a6ff">/demo/work</tspan>
-      <tspan fill="#8b949e"> $ </tspan>
-      <tspan fill="#e6edf3">ls</tspan>
-    </text>
-    <text x="46" y="178" fill="#79c0ff">{files_line}</text>
-    <text x="46" y="218">
+{listing}    <text x="46" y="{cmd_y}">
       <tspan fill="#58a6ff">/demo/work</tspan>
       <tspan fill="#8b949e"> $ </tspan>
       <tspan fill="#56d364" font-weight="600">{cmd}</tspan>
@@ -258,6 +266,37 @@ mod tests {
         assert_eq!(truncate_chars("hello", 10), "hello");
         assert_eq!(truncate_chars("abcdefghij", 7), "abcd...");
         assert_eq!(truncate_chars("あいうえおかき", 5), "あい...");
+    }
+
+    #[test]
+    fn preview_lists_sample_files_only_when_present() {
+        let dir = tempfile::tempdir().unwrap();
+        let render = |sample_files: &[String]| {
+            generate_preview_and_snippet(
+                &PreviewConfig {
+                    title: "demo",
+                    description: "desc",
+                    command: "demo",
+                    demo_url: None,
+                    sample_files,
+                    disk_format: BuiltDiskFormat::Tar,
+                    include_coi: false,
+                },
+                dir.path(),
+            )
+            .unwrap();
+            fs::read_to_string(dir.path().join("preview.svg")).unwrap()
+        };
+
+        let empty = render(&[]);
+        assert!(!empty.contains(">ls</tspan>"), "{empty}");
+        assert!(!empty.contains("README.txt"), "{empty}");
+        assert!(empty.contains(r#"<text x="46" y="148">"#), "{empty}");
+
+        let listed = render(&["notes.md".to_owned()]);
+        assert!(listed.contains(">ls</tspan>"), "{listed}");
+        assert!(listed.contains(">notes.md</text>"), "{listed}");
+        assert!(listed.contains(r#"<text x="46" y="218">"#), "{listed}");
     }
 
     #[test]

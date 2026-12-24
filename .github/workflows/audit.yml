@@ -1,0 +1,15 @@
+name: Audit
+on:
+  schedule:
+    - cron: "23 18 * * 0"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix develop --command make audit

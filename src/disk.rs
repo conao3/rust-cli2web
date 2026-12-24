@@ -1,3 +1,4 @@
+use crate::ext4;
 use anyhow::{Context, Result, bail};
 use clap::ValueEnum;
 use std::fs;
@@ -81,6 +82,8 @@ fn run_mkfs_ext4(
             .with_context(|| format!("remove existing {}", out_path.display()))?;
     }
     Command::new("mkfs.ext4")
+        .env("LC_ALL", "C")
+        .env("SOURCE_DATE_EPOCH", ext4::TIMESTAMP.to_string())
         .args([
             "-q",
             "-F",
@@ -90,8 +93,10 @@ fn run_mkfs_ext4(
             "4096",
             "-m",
             "0",
+            "-U",
+            ext4::FILESYSTEM_UUID,
             "-E",
-            "root_owner=0:0",
+            &format!("root_owner=0:0,hash_seed={}", ext4::HASH_SEED),
             "-O",
             "^has_journal,^metadata_csum",
             "-d",
@@ -126,6 +131,8 @@ fn build_ext4(staging_dir: &Path, out_dir: &Path) -> Result<BuiltDisk> {
             );
         }
     }
+
+    ext4::normalize_metadata(&out_path)?;
 
     let size_bytes = fs::metadata(&out_path)?.len();
     Ok(BuiltDisk {

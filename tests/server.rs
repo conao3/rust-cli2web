@@ -1,8 +1,9 @@
 use cli2web::server::serve_on;
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::unix::fs::{PermissionsExt, symlink};
+use std::process::{Command, Stdio};
 use std::thread;
 use std::time::Duration;
 
@@ -10,7 +11,7 @@ fn start_test_server(root: std::path::PathBuf, coi_headers: bool) -> SocketAddr 
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();
     thread::spawn(move || {
-        let _ = serve_on(listener, root, coi_headers);
+        let _ = serve_on(listener, root, coi_headers, false);
     });
     addr
 }
@@ -290,4 +291,94 @@ fn server_rejects_oversized_headers_with_431() {
         headers.starts_with("HTTP/1.1 431 Request Header Fields Too Large"),
         "{headers}"
     );
+}
+
+#[test]
+fn server_hides_dotfiles_and_symlinks_to_them() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), "hi").unwrap();
+    fs::write(dir.path().join(".env"), "secret").unwrap();
+    fs::create_dir(dir.path().join(".git")).unwrap();
+    fs::write(dir.path().join(".git/config"), "secret").unwrap();
+    symlink(dir.path().join(".env"), dir.path().join("env.txt")).unwrap();
+    let addr = start_test_server(dir.path().to_path_buf(), false);
+
+    for path in [
+        "/.env",
+        "/%2eenv",
+        "/.git",
+        "/.git/config",
+        "/.missing",
+        "/env.txt",
+    ] {
+        let request = format!("GET {path} HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        let (headers, _) = send_raw(addr, request.as_bytes());
+        assert!(
+            headers.starts_with("HTTP/1.1 404 Not Found"),
+            "{path}: {headers}"
+        );
+    }
+    let (headers, _) = send_raw(
+        addr,
+        b"GET /./index.html HTTP/1.1\r\nHost: localhost\r\n\r\n",
+    );
+    assert!(headers.starts_with("HTTP/1.1 200 OK"), "{headers}");
+}
+
+fn run_server_requests(extra: &[&str]) -> (String, String) {
+    let dir = tempfile::tempdir().unwrap();
+    fs::write(dir.path().join("index.html"), "hi").unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_cli2web"))
+        .args(extra)
+        .args(["server", "start-server", "--port", "0", "--dir"])
+        .arg(dir.path())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut startup = String::new();
+    BufReader::new(child.stdout.take().unwrap())
+        .read_line(&mut startup)
+        .unwrap();
+    let json: serde_json::Value = serde_json::from_str(&startup).unwrap();
+    let addr = json["Url"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("http://")
+        .unwrap()
+        .parse()
+        .unwrap();
+    for request in [
+        "GET / HTTP/1.1\r\n\r\n",
+        "GET / HTTP/1.1\r\nRange: bytes=9-\r\n\r\n",
+        "GET /missing HTTP/1.1\r\n\r\n",
+    ] {
+        send_raw(addr, request.as_bytes());
+    }
+    child.kill().unwrap();
+    let mut stderr = String::new();
+    child
+        .stderr
+        .take()
+        .unwrap()
+        .read_to_string(&mut stderr)
+        .unwrap();
+    child.wait().unwrap();
+    (startup, stderr)
+}
+
+#[test]
+fn server_logs_every_status_only_with_debug_and_prints_one_json_line() {
+    let (startup, quiet) = run_server_requests(&["--output", "table"]);
+    assert_eq!(startup.lines().count(), 1);
+    assert_eq!(quiet, "");
+
+    let (_, verbose) = run_server_requests(&["--debug"]);
+    for line in [
+        "[http] 200 GET / (2 B)",
+        "[http] 416 GET /",
+        "[http] 404 GET /missing",
+    ] {
+        assert!(verbose.contains(line), "missing {line:?} in {verbose}");
+    }
 }

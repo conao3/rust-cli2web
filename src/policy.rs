@@ -29,6 +29,11 @@ leanfran::lean! {
     def domainExitCode : Nat := 254
     def fatalExitCode : Nat := 255
 
+    def failureExitCode (usage unexpected : Bool) : Nat :=
+      if usage then usageExitCode
+      else if unexpected then fatalExitCode
+      else domainExitCode
+
     def locate (value : String) : Location :=
       if value = "file:///dev/stdin" then .stdin
       else if value.startsWith "file://" then .file (value.drop 7).toString
@@ -59,8 +64,21 @@ leanfran::lean! {
       let effectiveCpus := max 1 (min 16 cpus)
       ⟨effectiveMode, includeCoi, effectiveCpus⟩
 
+    def coiConflicts (mode : WorkerKind) (coi : Bool) : Bool :=
+      coi && (mode == .workerNoCoi || mode == .main)
+
+    def isHiddenSegment (segment : String) : Bool :=
+      segment.startsWith "." && segment != "." && segment != ".."
+
     def isAarch64Elf (b0 b1 b2 b3 cls endian machine : Nat) : Bool :=
       b0 == 127 && b1 == 69 && b2 == 76 && b3 == 70 && cls == 2 && endian == 1 && machine == 183
+
+    theorem failureExitCode_usage (unexpected : Bool) :
+        failureExitCode true unexpected = 252 := rfl
+
+    theorem failureExitCode_unexpected : failureExitCode false true = 255 := rfl
+
+    theorem failureExitCode_domain : failureExitCode false false = 254 := rfl
 
     theorem locate_stdin : locate "file:///dev/stdin" = .stdin := by decide
 
@@ -191,6 +209,20 @@ leanfran::lean! {
         (resolveWorker mode noCoi cpus).cpus = cpus := by
       dsimp only [resolveWorker]
       omega
+
+    theorem coiConflicts_iff (mode : WorkerKind) (coi : Bool) :
+        coiConflicts mode coi = true ↔ coi = true ∧ (mode = .workerNoCoi ∨ mode = .main) := by
+      cases mode <;> cases coi <;> decide
+
+    theorem coiConflicts_false_enables_coi (mode : WorkerKind) (cpus : Nat)
+        (h : coiConflicts mode true = false) :
+        (resolveWorker mode false cpus).includeCoi = true := by
+      cases mode <;> simp_all [coiConflicts, resolveWorker]
+
+    theorem isHiddenSegment_iff (segment : String) :
+        isHiddenSegment segment = true ↔
+          segment.startsWith "." = true ∧ segment ≠ "." ∧ segment ≠ ".." := by
+      simp [isHiddenSegment, and_assoc]
 
     theorem isAarch64Elf_iff (b0 b1 b2 b3 cls endian machine : Nat) :
         isAarch64Elf b0 b1 b2 b3 cls endian machine = true ↔

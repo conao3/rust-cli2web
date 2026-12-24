@@ -1,8 +1,12 @@
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand, ValueEnum};
 use cli2web::assets::{copy_vendor_assets, default_cache_dir, resolve_all};
-use cli2web::builder::{parse_file_mapping, resolve_or_build_binary, stage_demo_tree};
+use cli2web::builder::{
+    parse_file_mapping, resolve_or_build_binary, stage_demo_tree, validate_bin_name,
+};
+use cli2web::clean::{check_clean_target, clean_out_dir, remove_managed_path};
 use cli2web::disk::{BuiltDiskFormat, DiskFormatArg, build_disk_image};
+use cli2web::error::{UsageError, exit_code};
 use cli2web::licenses::write_licenses;
 use cli2web::policy::{model as policy_model, nat_from_u64, nat_to_u64};
 use cli2web::preview::{PreviewConfig, generate_preview_and_snippet};
@@ -11,8 +15,10 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use serde::Serialize;
 use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::fs;
 use std::io::{self, Read, Write};
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use walkdir::WalkDir;
@@ -84,13 +90,17 @@ enum OutputFormat {
     about = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel (Linux on WebAssembly)"
 )]
 struct Cli {
-    /// Output format (json, text, or table)
+    /// Output format (json, text, or table); server start-server always prints one JSON line
     #[arg(long, global = true, value_enum, default_value_t = OutputFormat::Json)]
     output: OutputFormat,
 
     /// Emit verbose diagnostic output to stderr
-    #[arg(long, global = true, default_value_t = false)]
+    #[arg(long, global = true, overrides_with = "no_debug")]
     debug: bool,
+
+    /// Turn off --debug
+    #[arg(long, global = true, overrides_with = "debug")]
+    no_debug: bool,
 
     #[command(subcommand)]
     command: TopCommand,
@@ -174,7 +184,7 @@ impl AfterExitMode {
 #[derive(Debug, Parser)]
 struct BuildBundleArgs {
     /// Path to a pre-built aarch64-unknown-linux-musl static ELF binary
-    #[arg(long)]
+    #[arg(long, conflicts_with = "cargo_dir")]
     bin: Option<PathBuf>,
 
     /// Cargo project directory to cross-build when --bin is omitted
@@ -232,6 +242,14 @@ struct BuildBundleArgs {
     #[arg(long, default_value = "dist")]
     out: PathBuf,
 
+    /// Remove everything except .git from an existing bundle in --out before writing
+    #[arg(long, overrides_with = "no_clean")]
+    clean: bool,
+
+    /// Keep files in --out that cli2web does not manage (default)
+    #[arg(long, overrides_with = "clean")]
+    no_clean: bool,
+
     /// Guest disk image format (ext4 with HTTP Range + OverlayFS, or pure-Rust tar via 9p)
     #[arg(long, value_enum, default_value_t = DiskFormatArg::Auto)]
     disk_format: DiskFormatArg,
@@ -240,7 +258,7 @@ struct BuildBundleArgs {
     #[arg(long, value_enum, default_value_t = WorkerMode::Auto)]
     worker: WorkerMode,
 
-    /// Enable coi-serviceworker when worker mode allows it
+    /// Enable coi-serviceworker (default for --worker auto and worker; rejected for worker-no-coi and main)
     #[arg(long, overrides_with = "no_coi")]
     coi: bool,
 
@@ -248,12 +266,12 @@ struct BuildBundleArgs {
     #[arg(long, overrides_with = "coi")]
     no_coi: bool,
 
-    /// Guest memory size in MiB
-    #[arg(long, default_value_t = 256)]
+    /// Guest memory size in MiB (64..=4096)
+    #[arg(long, default_value_t = 256, value_parser = clap::value_parser!(u32).range(64..=4096))]
     memory: u32,
 
-    /// Guest CPU count (clamped to 1..=16; >1 active when cross-origin isolated in worker mode)
-    #[arg(long, default_value_t = 1)]
+    /// Guest CPU count (1..=16; >1 active when cross-origin isolated in worker mode)
+    #[arg(long, default_value_t = 1, value_parser = clap::value_parser!(u32).range(1..=16))]
     cpus: u32,
 
     /// Override local cache directory for downloaded runtime assets
@@ -353,6 +371,33 @@ fn load_value(raw: &str) -> Result<String> {
     }
 }
 
+fn check_worker_flags(worker: WorkerMode, coi: bool) -> Result<()> {
+    let mode = worker.to_model();
+    let name = worker_kind_str(&mode);
+    if policy_model::coi_conflicts(mode, coi) {
+        return Err(UsageError::new(format!("--coi cannot be used with --worker {name}")).into());
+    }
+    Ok(())
+}
+
+fn check_single_stdin(values: &[(&str, Option<&str>)]) -> Result<()> {
+    let readers: Vec<&str> = values
+        .iter()
+        .filter(|(_, value)| {
+            value.is_some_and(|raw| policy_model::locate(raw) == policy_model::Location::Stdin)
+        })
+        .map(|(flag, _)| *flag)
+        .collect();
+    if readers.len() > 1 {
+        return Err(UsageError::new(format!(
+            "only one parameter can read file:///dev/stdin, got {}",
+            readers.join(", ")
+        ))
+        .into());
+    }
+    Ok(())
+}
+
 fn html_escape(s: &str) -> String {
     s.replace('&', "&amp;")
         .replace('<', "&lt;")
@@ -385,13 +430,16 @@ fn validate_http_url(flag: &str, raw: &str) -> Result<()> {
         .strip_prefix("https://")
         .or_else(|| raw.strip_prefix("http://"));
     let Some(rest) = rest else {
-        anyhow::bail!("invalid {flag} value {raw:?}: must start with http:// or https://");
+        return Err(UsageError::new(format!(
+            "invalid {flag} value {raw:?}: must start with http:// or https://"
+        ))
+        .into());
     };
     let host = rest.split('/').next().unwrap_or("");
     if host.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        anyhow::bail!(
+        return Err(UsageError::new(format!(
             "invalid {flag} value {raw:?}: must be a valid http:// or https:// URL without whitespace or control characters"
-        );
+        )).into());
     }
     Ok(())
 }
@@ -400,7 +448,7 @@ fn parse_guest_env(entries: &[String]) -> Result<BTreeMap<String, String>> {
     let mut env = BTreeMap::new();
     for entry in entries {
         let Some((key, value)) = entry.split_once('=') else {
-            anyhow::bail!("--env must be KEY=VALUE");
+            return Err(UsageError::new("--env must be KEY=VALUE").into());
         };
         let mut key_bytes = key.bytes();
         if !key_bytes
@@ -408,10 +456,15 @@ fn parse_guest_env(entries: &[String]) -> Result<BTreeMap<String, String>> {
             .is_some_and(|b| b == b'_' || b.is_ascii_alphabetic())
             || !key_bytes.all(|b| b == b'_' || b.is_ascii_alphanumeric())
         {
-            anyhow::bail!("invalid guest environment variable name: {key:?}");
+            return Err(UsageError::new(format!(
+                "invalid guest environment variable name: {key:?}"
+            ))
+            .into());
         }
         if env.insert(key.to_owned(), value.to_owned()).is_some() {
-            anyhow::bail!("duplicate guest environment variable: {key}");
+            return Err(
+                UsageError::new(format!("duplicate guest environment variable: {key}")).into(),
+            );
         }
     }
     Ok(env)
@@ -440,23 +493,6 @@ fn render_index(title: &str, description: &str, coi_block: &str) -> String {
         rendered.push_str(part);
     }
     rendered
-}
-
-fn remove_managed_path(path: &Path) -> Result<()> {
-    match fs::symlink_metadata(path) {
-        Ok(meta) => {
-            if meta.is_dir() {
-                fs::remove_dir_all(path)
-                    .with_context(|| format!("remove stale directory {}", path.display()))?;
-            } else {
-                fs::remove_file(path)
-                    .with_context(|| format!("remove stale file {}", path.display()))?;
-            }
-            Ok(())
-        }
-        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(err) => Err(err).with_context(|| format!("inspect {}", path.display())),
-    }
 }
 
 fn collect_managed_bundle_files(
@@ -560,28 +596,54 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
     if let Some(ref repo) = args.repo {
         validate_http_url("--repo", repo)?;
     }
-    let description = load_value(&args.description)?;
+    if let Some(ref name) = args.bin_name {
+        validate_bin_name(name)?;
+    }
+    check_worker_flags(args.worker, args.coi)?;
     let env = parse_guest_env(&args.guest_env)?;
-    let resolved_bin = resolve_or_build_binary(
-        args.bin.as_deref(),
-        args.cargo_dir.as_deref(),
-        args.bin_name.as_deref(),
-    )?;
-
+    let text_values = [
+        ("--title", args.title.as_deref()),
+        ("--description", Some(args.description.as_str())),
+        ("--cmd", args.cmd.as_deref()),
+    ];
+    check_single_stdin(&text_values)?;
     let mappings: Vec<_> = args
         .files
         .iter()
         .map(|s| parse_file_mapping(s))
         .collect::<Result<Vec<_>>>()?;
+    let cache_dir = match args.cache_dir {
+        Some(ref dir) => dir.clone(),
+        None => default_cache_dir()?,
+    };
+    if args.clean {
+        let mut protected = vec![std::env::current_dir().context("read current directory")?];
+        protected.extend(std::env::var_os("HOME").map(PathBuf::from));
+        protected.push(cache_dir.clone());
+        protected.extend(args.bin.clone());
+        protected.extend(args.cargo_dir.clone());
+        protected.extend(args.unkernel_dir.clone());
+        protected.extend(args.extra_bins.iter().cloned());
+        protected.extend(mappings.iter().map(|mapping| mapping.src.clone()));
+        for (_, value) in text_values {
+            if let Some(policy_model::Location::File { path }) = value.map(policy_model::locate) {
+                protected.push(PathBuf::from(path));
+            }
+        }
+        check_clean_target(&args.out, &protected)?;
+    }
 
-    let title = match args.title {
-        Some(t) => load_value(&t)?,
-        None => resolved_bin.name.clone(),
-    };
-    let command = match args.cmd {
-        Some(c) => load_value(&c)?,
-        None => build_guest_command(&resolved_bin.name, &args.guest_args),
-    };
+    let description = load_value(&args.description)?;
+    let title = args.title.as_deref().map(load_value).transpose()?;
+    let command = args.cmd.as_deref().map(load_value).transpose()?;
+    let resolved_bin = resolve_or_build_binary(
+        args.bin.as_deref(),
+        args.cargo_dir.as_deref(),
+        args.bin_name.as_deref(),
+    )?;
+    let title = title.unwrap_or_else(|| resolved_bin.name.clone());
+    let command =
+        command.unwrap_or_else(|| build_guest_command(&resolved_bin.name, &args.guest_args));
 
     let plan = policy_model::resolve_worker(
         args.worker.to_model(),
@@ -598,11 +660,6 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
         );
     }
 
-    let cache_dir = match args.cache_dir {
-        Some(p) => p,
-        None => default_cache_dir()?,
-    };
-
     let staging = tempfile::Builder::new()
         .prefix("cli2web-stage-")
         .tempdir()
@@ -610,6 +667,9 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
     let sample_files = stage_demo_tree(staging.path(), &resolved_bin, &args.extra_bins, &mappings)?;
     let assets = resolve_all(&cache_dir, args.unkernel_dir.as_deref(), include_coi)?;
 
+    if args.clean {
+        clean_out_dir(&args.out)?;
+    }
     fs::create_dir_all(&args.out)
         .with_context(|| format!("create output dir {}", args.out.display()))?;
     let built_disk = build_disk_image(staging.path(), &args.out, args.disk_format)?;
@@ -703,8 +763,33 @@ fn run_build(args: BuildBundleArgs, output_format: OutputFormat, debug: bool) ->
     Ok(())
 }
 
+/// The last flag wins. clap resolves `overrides_with` only within one command level, while these
+/// global flags can appear on both sides of the subcommand.
+fn debug_enabled(args: impl DoubleEndedIterator<Item = OsString>) -> bool {
+    args.rev()
+        .find(|arg| arg == "--debug" || arg == "--no-debug")
+        .is_some_and(|arg| arg == "--debug")
+}
+
+fn run(cli: Cli) -> Result<()> {
+    match cli.command {
+        TopCommand::Bundle {
+            subcommand: BundleSubcommand::BuildBundle(args),
+        } => run_build(*args, cli.output, cli.debug),
+        TopCommand::Server {
+            subcommand: ServerSubcommand::StartServer(args),
+        } => serve(ServeOptions {
+            dir: args.dir,
+            host: args.host,
+            port: args.port,
+            coi_headers: args.coi && !args.no_coi,
+            debug: cli.debug,
+        }),
+    }
+}
+
 fn main() -> ExitCode {
-    let cli = match Cli::try_parse() {
+    let mut cli = match Cli::try_parse() {
         Ok(c) => c,
         Err(err) => {
             let is_help_or_version = matches!(
@@ -720,30 +805,20 @@ fn main() -> ExitCode {
         }
     };
 
-    let result = match cli.command {
-        TopCommand::Bundle {
-            subcommand: BundleSubcommand::BuildBundle(args),
-        } => run_build(*args, cli.output, cli.debug),
-        TopCommand::Server {
-            subcommand: ServerSubcommand::StartServer(args),
-        } => serve(ServeOptions {
-            dir: args.dir,
-            host: args.host,
-            port: args.port,
-            coi_headers: args.coi && !args.no_coi,
-        }),
-    };
-
-    match result {
-        Ok(()) => ExitCode::SUCCESS,
-        Err(err) => {
-            if cli.debug {
+    let debug = debug_enabled(std::env::args_os());
+    cli.debug = debug;
+    match std::panic::catch_unwind(AssertUnwindSafe(|| run(cli))) {
+        Ok(Ok(())) => ExitCode::SUCCESS,
+        Ok(Err(err)) => {
+            if debug {
                 eprintln!("{err:?}");
             } else {
                 eprintln!("error: {err:#}");
             }
-            ExitCode::from(nat_to_u64(&policy_model::domain_exit_code()) as u8)
+            ExitCode::from(exit_code(&err))
         }
+        // The default panic hook has already printed the message.
+        Err(_) => ExitCode::from(nat_to_u64(&policy_model::fatal_exit_code()) as u8),
     }
 }
 
@@ -766,6 +841,38 @@ mod tests {
             rest = after;
         }
         keys
+    }
+
+    #[test]
+    fn last_debug_flag_wins_across_command_levels() {
+        for (line, expected) in [
+            ("cli2web bundle", false),
+            ("cli2web --debug bundle", true),
+            ("cli2web --debug bundle --no-debug", false),
+            ("cli2web --no-debug bundle --debug", true),
+        ] {
+            let args: Vec<OsString> = line.split(' ').map(OsString::from).collect();
+            assert_eq!(debug_enabled(args.into_iter()), expected, "{line}");
+        }
+    }
+
+    #[test]
+    fn worker_and_stdin_conflicts_are_usage_errors() {
+        for (worker, coi, ok) in [
+            (WorkerMode::Auto, true, true),
+            (WorkerMode::Worker, true, true),
+            (WorkerMode::WorkerNoCoi, true, false),
+            (WorkerMode::Main, true, false),
+            (WorkerMode::Main, false, true),
+        ] {
+            assert_eq!(check_worker_flags(worker, coi).is_ok(), ok, "{worker:?}");
+        }
+
+        let stdin = Some("file:///dev/stdin");
+        assert!(check_single_stdin(&[("--title", stdin), ("--cmd", Some("ls"))]).is_ok());
+        let err = check_single_stdin(&[("--title", stdin), ("--cmd", stdin)]).unwrap_err();
+        assert_eq!(exit_code(&err), 252);
+        assert!(err.to_string().contains("--title, --cmd"), "{err}");
     }
 
     #[test]

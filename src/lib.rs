@@ -1,6 +1,9 @@
 pub mod assets;
 pub mod builder;
+pub mod clean;
 pub mod disk;
+pub mod error;
+pub mod ext4;
 pub mod licenses;
 pub mod policy;
 pub mod preview;

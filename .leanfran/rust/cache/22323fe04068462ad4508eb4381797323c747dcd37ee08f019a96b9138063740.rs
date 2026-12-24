@@ -42,6 +42,171 @@ pub(crate) unsafe fn l_model_usageExitCode() -> Obj {
     unused_unsafe,
     clippy::all
 )]
+pub(crate) unsafe fn l_model_isHiddenSegment(mut x_1: Obj) -> u8 {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_2: Obj = rt::lean_box(0);
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: u8 = 0;
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: u8 = 0;
+    let mut x_8: u8 = 0;
+    let mut x_9: Obj = rt::lean_box(0);
+    let mut x_10: u8 = 0;
+    let mut x_11: u8 = 0;
+    x_2 = l_model_isHiddenSegment___closed__0();
+    rt::check_pending_panic();
+    x_3 = rt::lean_string_utf8_byte_size(x_1);
+    __frame.own(x_3, 1);
+    rt::check_pending_panic();
+    x_4 = l_model_isHiddenSegment___closed__1();
+    rt::check_pending_panic();
+    x_5 = rt::lean_nat_dec_le(x_4, x_3);
+    rt::check_pending_panic();
+    match x_5 as u32 {
+        0 => {
+            return x_5;
+        }
+        1 => {
+            x_6 = rt::lean_unsigned_to_nat(0u32);
+            __frame.own(x_6, 1);
+            x_7 = rt::lean_string_memcmp(x_1, x_2, x_6, x_6, x_4);
+            rt::check_pending_panic();
+            match x_7 as u32 {
+                0 => {
+                    return x_7;
+                }
+                1 => {
+                    x_8 = rt::lean_string_dec_eq(x_1, x_2);
+                    rt::check_pending_panic();
+                    match x_8 as u32 {
+                        0 => {
+                            x_9 = l_model_isHiddenSegment___closed__2();
+                            rt::check_pending_panic();
+                            x_10 = rt::lean_string_dec_eq(x_1, x_9);
+                            rt::check_pending_panic();
+                            match x_10 as u32 {
+                                0 => {
+                                    return x_7;
+                                }
+                                1 => {
+                                    return x_8;
+                                }
+                                _ => rt::lean_internal_panic_unreachable(),
+                            }
+                        }
+                        1 => {
+                            x_11 = 0u8;
+                            return x_11;
+                        }
+                        _ => rt::lean_internal_panic_unreachable(),
+                    }
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            }
+        }
+        _ => rt::lean_internal_panic_unreachable(),
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    clippy::all
+)]
+unsafe fn l_model_isHiddenSegment___closed__0_init() -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_1: Obj = rt::lean_box(0);
+    x_1 = rt::lean_mk_string_unchecked(".", 1, 1);
+    __frame.own(x_1, 1);
+    __frame.transfer(x_1);
+    return x_1;
+}
+#[allow(dead_code, non_snake_case, clippy::all)]
+pub(crate) unsafe fn l_model_isHiddenSegment___closed__0() -> Obj {
+    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
+    if let Some(v) = CELL.with(|c| c.get().copied()) {
+        return v;
+    }
+    let v = l_model_isHiddenSegment___closed__0_init();
+    rt::lean_mark_persistent(v);
+    CELL.with(|c| *c.get_or_init(|| v))
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    clippy::all
+)]
+unsafe fn l_model_isHiddenSegment___closed__1_init() -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_1: Obj = rt::lean_box(0);
+    let mut x_2: Obj = rt::lean_box(0);
+    x_1 = l_model_isHiddenSegment___closed__0();
+    rt::check_pending_panic();
+    x_2 = rt::lean_string_utf8_byte_size(x_1);
+    __frame.own(x_2, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_2);
+    return x_2;
+}
+#[allow(dead_code, non_snake_case, clippy::all)]
+pub(crate) unsafe fn l_model_isHiddenSegment___closed__1() -> Obj {
+    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
+    if let Some(v) = CELL.with(|c| c.get().copied()) {
+        return v;
+    }
+    let v = l_model_isHiddenSegment___closed__1_init();
+    rt::lean_mark_persistent(v);
+    CELL.with(|c| *c.get_or_init(|| v))
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    clippy::all
+)]
+unsafe fn l_model_isHiddenSegment___closed__2_init() -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_1: Obj = rt::lean_box(0);
+    x_1 = rt::lean_mk_string_unchecked("..", 2, 2);
+    __frame.own(x_1, 1);
+    __frame.transfer(x_1);
+    return x_1;
+}
+#[allow(dead_code, non_snake_case, clippy::all)]
+pub(crate) unsafe fn l_model_isHiddenSegment___closed__2() -> Obj {
+    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
+    if let Some(v) = CELL.with(|c| c.get().copied()) {
+        return v;
+    }
+    let v = l_model_isHiddenSegment___closed__2_init();
+    rt::lean_mark_persistent(v);
+    CELL.with(|c| *c.get_or_init(|| v))
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
 pub(crate) unsafe fn l_model_resolveWorker(mut x_1: u8, mut x_2: u8, mut x_3: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
     __frame.own(x_3, 1);
@@ -638,6 +803,47 @@ pub(crate) unsafe fn l_model_isAarch64Elf(
     unused_unsafe,
     clippy::all
 )]
+pub(crate) unsafe fn l_model_failureExitCode(mut x_1: u8, mut x_2: u8) -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: Obj = rt::lean_box(0);
+    match x_1 as u32 {
+        0 => match x_2 as u32 {
+            0 => {
+                x_3 = rt::lean_unsigned_to_nat(254u32);
+                __frame.own(x_3, 1);
+                __frame.transfer(x_3);
+                return x_3;
+            }
+            1 => {
+                x_4 = rt::lean_unsigned_to_nat(255u32);
+                __frame.own(x_4, 1);
+                __frame.transfer(x_4);
+                return x_4;
+            }
+            _ => rt::lean_internal_panic_unreachable(),
+        },
+        1 => {
+            x_5 = rt::lean_unsigned_to_nat(252u32);
+            __frame.own(x_5, 1);
+            __frame.transfer(x_5);
+            return x_5;
+        }
+        _ => rt::lean_internal_panic_unreachable(),
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
 pub(crate) unsafe fn l_model_locate(mut x_1: Obj) -> Obj {
     let mut __frame = rt::PanicFrame::new();
     __frame.own(x_1, 1);
@@ -998,6 +1204,119 @@ pub(crate) unsafe fn l_String_Slice_toString(mut x_1: Obj) -> Obj {
     rt::check_pending_panic();
     __frame.transfer(x_5);
     return x_5;
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    unused_unsafe,
+    clippy::all
+)]
+pub(crate) unsafe fn l_model_coiConflicts(mut x_1: u8, mut x_2: u8) -> u8 {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_3: Obj = rt::lean_box(0);
+    let mut x_4: Obj = rt::lean_box(0);
+    let mut x_5: u8 = 0;
+    let mut x_6: Obj = rt::lean_box(0);
+    let mut x_7: u8 = 0;
+    match x_2 as u32 {
+        0 => {
+            return x_2;
+        }
+        1 => {
+            x_3 = l_model_WorkerKind_ctorIdx(x_1);
+            __frame.own(x_3, 1);
+            rt::check_pending_panic();
+            x_4 = l_model_coiConflicts___closed__0();
+            rt::check_pending_panic();
+            x_5 = rt::lean_nat_dec_eq(x_3, x_4);
+            rt::check_pending_panic();
+            match x_5 as u32 {
+                0 => {
+                    x_6 = l_model_coiConflicts___closed__1();
+                    rt::check_pending_panic();
+                    x_7 = rt::lean_nat_dec_eq(x_3, x_6);
+                    rt::check_pending_panic();
+                    __frame.transfer(x_3);
+                    rt::lean_dec(x_3);
+                    return x_7;
+                }
+                1 => {
+                    __frame.transfer(x_3);
+                    rt::lean_dec(x_3);
+                    return x_5;
+                }
+                _ => rt::lean_internal_panic_unreachable(),
+            }
+        }
+        _ => rt::lean_internal_panic_unreachable(),
+    }
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    clippy::all
+)]
+unsafe fn l_model_coiConflicts___closed__0_init() -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_1: u8 = 0;
+    let mut x_2: Obj = rt::lean_box(0);
+    x_1 = 2u8;
+    x_2 = l_model_WorkerKind_ctorIdx(x_1);
+    __frame.own(x_2, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_2);
+    return x_2;
+}
+#[allow(dead_code, non_snake_case, clippy::all)]
+pub(crate) unsafe fn l_model_coiConflicts___closed__0() -> Obj {
+    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
+    if let Some(v) = CELL.with(|c| c.get().copied()) {
+        return v;
+    }
+    let v = l_model_coiConflicts___closed__0_init();
+    rt::lean_mark_persistent(v);
+    CELL.with(|c| *c.get_or_init(|| v))
+}
+
+#[allow(
+    dead_code,
+    non_snake_case,
+    unused_mut,
+    unused_assignments,
+    unused_variables,
+    unreachable_code,
+    clippy::all
+)]
+unsafe fn l_model_coiConflicts___closed__1_init() -> Obj {
+    let mut __frame = rt::PanicFrame::new();
+    let mut x_1: u8 = 0;
+    let mut x_2: Obj = rt::lean_box(0);
+    x_1 = 3u8;
+    x_2 = l_model_WorkerKind_ctorIdx(x_1);
+    __frame.own(x_2, 1);
+    rt::check_pending_panic();
+    __frame.transfer(x_2);
+    return x_2;
+}
+#[allow(dead_code, non_snake_case, clippy::all)]
+pub(crate) unsafe fn l_model_coiConflicts___closed__1() -> Obj {
+    thread_local! { static CELL: core::cell::OnceCell<Obj> = const { core::cell::OnceCell::new() }; }
+    if let Some(v) = CELL.with(|c| c.get().copied()) {
+        return v;
+    }
+    let v = l_model_coiConflicts___closed__1_init();
+    rt::lean_mark_persistent(v);
+    CELL.with(|c| *c.get_or_init(|| v))
 }
 
 #[allow(
@@ -1551,6 +1870,20 @@ pub fn usage_exit_code() -> rt::Nat {
     }
 }
 
+#[doc = "Lean: `model.isHiddenSegment : String → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+#[::leanfran::exported("model.isHiddenSegment")]
+pub fn is_hidden_segment(segment: impl AsRef<str>) -> bool {
+    unsafe {
+        let mut __frame = rt::PanicFrame::new();
+        let __a0: Obj = rt::ToLean::to_lean(segment.as_ref());
+        __frame.own(__a0, 1);
+        let __r: u8 = l_model_isHiddenSegment(__a0);
+        __frame.transfer(__a0);
+        rt::lean_dec(__a0);
+        (__r) != 0
+    }
+}
+
 #[doc = "Lean: `model.resolveWorker : model.WorkerKind → Bool → Nat → model.RuntimePlan` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
 #[::leanfran::exported("model.resolveWorker")]
 pub fn resolve_worker(mode: WorkerKind, no_coi: bool, cpus: rt::Nat) -> RuntimePlan {
@@ -1648,6 +1981,22 @@ pub fn is_aarch64_elf(
     }
 }
 
+#[doc = "Lean: `model.failureExitCode : Bool → Bool → Nat` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+#[::leanfran::exported("model.failureExitCode")]
+pub fn failure_exit_code(usage: bool, unexpected: bool) -> rt::Nat {
+    unsafe {
+        let mut __frame = rt::PanicFrame::new();
+        let __a0: u8 = (usage) as u8;
+        let __a1: u8 = (unexpected) as u8;
+        let __r: Obj = l_model_failureExitCode(__a0, __a1);
+        __frame.own(__r, 1);
+        let __v = <rt::Nat as rt::FromLean>::from_lean(__r);
+        __frame.transfer(__r);
+        rt::lean_dec(__r);
+        __v
+    }
+}
+
 #[doc = "Lean: `model.locate : String → model.Location` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
 #[::leanfran::exported("model.locate")]
 pub fn locate(value: impl AsRef<str>) -> Location {
@@ -1662,6 +2011,18 @@ pub fn locate(value: impl AsRef<str>) -> Location {
         __frame.transfer(__r);
         rt::lean_dec(__r);
         __v
+    }
+}
+
+#[doc = "Lean: `model.coiConflicts : model.WorkerKind → Bool → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+#[::leanfran::exported("model.coiConflicts")]
+pub fn coi_conflicts(mode: WorkerKind, coi: bool) -> bool {
+    unsafe {
+        let mut __frame = rt::PanicFrame::new();
+        let __a0: u8 = (mode) as u8;
+        let __a1: u8 = (coi) as u8;
+        let __r: u8 = l_model_coiConflicts(__a0, __a1);
+        (__r) != 0
     }
 }
 
@@ -1718,6 +2079,18 @@ pub mod lean {
             let __r: Obj = l_model_usageExitCode();
             rt::lean_inc(__r);
             rt::Lean::from_owned(__r)
+        }
+    }
+    #[doc = "`is_hidden_segment` on handles. Lean: `model.isHiddenSegment : String → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn is_hidden_segment(segment: impl rt::IntoLean<String>) -> rt::Lean<bool> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: Obj = rt::IntoLean::<String>::into_obj(segment);
+            __frame.own(__a0, 1);
+            let __r: u8 = l_model_isHiddenSegment(__a0);
+            __frame.transfer(__a0);
+            rt::lean_dec(__a0);
+            rt::Lean::from_owned(rt::lean_box(__r as usize))
         }
     }
     #[doc = "`resolve_worker` on handles. Lean: `model.resolveWorker : model.WorkerKind → Bool → Nat → model.RuntimePlan` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
@@ -1819,6 +2192,29 @@ pub mod lean {
             rt::Lean::from_owned(rt::lean_box(__r as usize))
         }
     }
+    #[doc = "`failure_exit_code` on handles. Lean: `model.failureExitCode : Bool → Bool → Nat` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn failure_exit_code(
+        usage: impl rt::IntoLean<bool>,
+        unexpected: impl rt::IntoLean<bool>,
+    ) -> rt::Lean<rt::Nat> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(usage);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __a1: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(unexpected);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __r: Obj = l_model_failureExitCode(__a0, __a1);
+            rt::Lean::from_owned(__r)
+        }
+    }
     #[doc = "`locate` on handles. Lean: `model.locate : String → model.Location` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
     pub fn locate(value: impl rt::IntoLean<String>) -> rt::Lean<Location> {
         unsafe {
@@ -1828,6 +2224,29 @@ pub mod lean {
             __frame.transfer(__a0);
             let __r: Obj = l_model_locate(__a0);
             rt::Lean::from_owned(__r)
+        }
+    }
+    #[doc = "`coi_conflicts` on handles. Lean: `model.coiConflicts : model.WorkerKind → Bool → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn coi_conflicts(
+        mode: impl rt::IntoLean<WorkerKind>,
+        coi: impl rt::IntoLean<bool>,
+    ) -> rt::Lean<bool> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: u8 = {
+                let o = rt::IntoLean::<WorkerKind>::into_obj(mode);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __a1: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(coi);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __r: u8 = l_model_coiConflicts(__a0, __a1);
+            rt::Lean::from_owned(rt::lean_box(__r as usize))
         }
     }
     #[doc = "`resolve_range` on handles. Lean: `model.resolveRange : Bool → Nat → Bool → Nat → Nat → Option model.ByteRange` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
@@ -1888,6 +2307,18 @@ pub mod local {
             let __r: Obj = l_model_usageExitCode();
             rt::lean_inc(__r);
             rt::Local::from_owned(__r)
+        }
+    }
+    #[doc = "`is_hidden_segment` on handles. Lean: `model.isHiddenSegment : String → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn is_hidden_segment(segment: impl rt::IntoLean<String>) -> rt::Local<bool> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: Obj = rt::IntoLean::<String>::into_obj(segment);
+            __frame.own(__a0, 1);
+            let __r: u8 = l_model_isHiddenSegment(__a0);
+            __frame.transfer(__a0);
+            rt::lean_dec(__a0);
+            rt::Local::from_owned(rt::lean_box(__r as usize))
         }
     }
     #[doc = "`resolve_worker` on handles. Lean: `model.resolveWorker : model.WorkerKind → Bool → Nat → model.RuntimePlan` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
@@ -1989,6 +2420,29 @@ pub mod local {
             rt::Local::from_owned(rt::lean_box(__r as usize))
         }
     }
+    #[doc = "`failure_exit_code` on handles. Lean: `model.failureExitCode : Bool → Bool → Nat` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn failure_exit_code(
+        usage: impl rt::IntoLean<bool>,
+        unexpected: impl rt::IntoLean<bool>,
+    ) -> rt::Local<rt::Nat> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(usage);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __a1: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(unexpected);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __r: Obj = l_model_failureExitCode(__a0, __a1);
+            rt::Local::from_owned(__r)
+        }
+    }
     #[doc = "`locate` on handles. Lean: `model.locate : String → model.Location` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
     pub fn locate(value: impl rt::IntoLean<String>) -> rt::Local<Location> {
         unsafe {
@@ -1998,6 +2452,29 @@ pub mod local {
             __frame.transfer(__a0);
             let __r: Obj = l_model_locate(__a0);
             rt::Local::from_owned(__r)
+        }
+    }
+    #[doc = "`coi_conflicts` on handles. Lean: `model.coiConflicts : model.WorkerKind → Bool → Bool` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]
+    pub fn coi_conflicts(
+        mode: impl rt::IntoLean<WorkerKind>,
+        coi: impl rt::IntoLean<bool>,
+    ) -> rt::Local<bool> {
+        unsafe {
+            let mut __frame = rt::PanicFrame::new();
+            let __a0: u8 = {
+                let o = rt::IntoLean::<WorkerKind>::into_obj(mode);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __a1: u8 = {
+                let o = rt::IntoLean::<bool>::into_obj(coi);
+                let v = rt::lean_unbox(o) as u8;
+                rt::lean_dec(o);
+                v
+            };
+            let __r: u8 = l_model_coiConflicts(__a0, __a1);
+            rt::Local::from_owned(rt::lean_box(__r as usize))
         }
     }
     #[doc = "`resolve_range` on handles. Lean: `model.resolveRange : Bool → Nat → Bool → Nat → Nat → Option model.ByteRange` (module `LeanRustGen.Embed.cli2web.h016defdf85b98ea9.model`)."]

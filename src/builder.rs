@@ -1,3 +1,4 @@
+use crate::error::UsageError;
 use anyhow::{Context, Result, bail};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
@@ -21,55 +22,50 @@ pub struct FileMapping {
     pub dest_rel: PathBuf,
 }
 
-pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
-    let (src_str, dest_str) = match spec.split_once(':') {
-        Some((s, d)) => (s, Some(d)),
-        None => (spec, None),
-    };
-    let src = PathBuf::from(src_str);
-    if !src.exists() {
-        bail!("input file or directory does not exist: {}", src.display());
+/// Splits `SRC[:DEST]`. An existing path wins over a split, and the longest existing SRC wins
+/// among splits, so sources may contain colons.
+fn split_file_mapping(spec: &str) -> Option<(&str, Option<&str>)> {
+    if Path::new(spec).exists() {
+        return Some((spec, None));
     }
-    let dest_rel = match dest_str {
-        Some(d) => {
-            if d.contains('\\') || d.contains('\0') {
-                bail!("invalid destination path in --files mapping: {spec}");
-            }
-            let trimmed = d.trim_start_matches('/');
-            if trimmed.is_empty() {
-                bail!("invalid destination path in --files mapping: {spec}");
-            }
-            let mut normalized = PathBuf::new();
-            for comp in Path::new(trimmed).components() {
-                match comp {
-                    Component::CurDir => {}
-                    Component::Normal(seg) => normalized.push(seg),
-                    Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
-                        bail!("invalid destination path in --files mapping: {spec}");
-                    }
-                }
-            }
-            if src.is_file() && d.ends_with('/') {
-                let name = src.file_name().ok_or_else(|| {
-                    anyhow::anyhow!("cannot determine filename for {}", src.display())
-                })?;
-                normalized.push(name);
-            }
-            if normalized.components().count() == 0
-                || !normalized
-                    .components()
-                    .all(|c| matches!(c, Component::Normal(_)))
-            {
-                bail!("invalid destination path in --files mapping: {spec}");
-            }
-            normalized
+    spec.rmatch_indices(':')
+        .map(|(at, _)| (&spec[..at], &spec[at + 1..]))
+        .find(|(src, _)| Path::new(src).exists())
+        .map(|(src, dest)| (src, Some(dest)))
+}
+
+fn normalize_dest(src: &Path, dest: &str) -> Option<PathBuf> {
+    if dest.contains(['\\', '\0']) {
+        return None;
+    }
+    let mut normalized = PathBuf::new();
+    for comp in Path::new(dest.trim_start_matches('/')).components() {
+        match comp {
+            Component::CurDir => {}
+            Component::Normal(seg) => normalized.push(seg),
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
         }
-        None => {
-            let name = src.file_name().ok_or_else(|| {
-                anyhow::anyhow!("cannot determine filename for {}", src.display())
-            })?;
-            PathBuf::from(name)
-        }
+    }
+    if src.is_file() && dest.ends_with('/') && !dest.trim_start_matches('/').is_empty() {
+        normalized.push(src.file_name()?);
+    }
+    (normalized.components().count() > 0).then_some(normalized)
+}
+
+pub fn parse_file_mapping(spec: &str) -> Result<FileMapping> {
+    let Some((src, dest)) = split_file_mapping(spec) else {
+        bail!("input file or directory does not exist: {spec}");
+    };
+    let src = PathBuf::from(src);
+    let dest_rel = match dest {
+        Some(dest) => normalize_dest(&src, dest).ok_or_else(|| {
+            UsageError::new(format!(
+                "invalid destination path in --files mapping: {spec}"
+            ))
+        })?,
+        None => src.file_name().map(PathBuf::from).ok_or_else(|| {
+            UsageError::new(format!("cannot determine filename for {}", src.display()))
+        })?,
     };
     Ok(FileMapping { src, dest_rel })
 }
@@ -150,7 +146,7 @@ pub fn validate_aarch64_elf(path: &Path) -> Result<bool> {
     Ok(!has_interp)
 }
 
-fn validate_bin_name(name: &str) -> Result<()> {
+pub fn validate_bin_name(name: &str) -> Result<()> {
     if name.is_empty()
         || name == "."
         || name == ".."
@@ -158,7 +154,10 @@ fn validate_bin_name(name: &str) -> Result<()> {
         || name.contains('\\')
         || name.contains('\0')
     {
-        bail!("invalid binary name (must be a single filename without path separators): {name:?}");
+        return Err(UsageError::new(format!(
+            "invalid binary name (must be a single filename without path separators): {name:?}"
+        ))
+        .into());
     }
     Ok(())
 }
@@ -513,7 +512,7 @@ pub fn stage_demo_tree(
             copy_sample(&mapping.src, &target_base)?;
             staged_samples.push(mapping.dest_rel.to_string_lossy().replace('\\', "/"));
         } else if mapping.src.is_dir() {
-            for entry in WalkDir::new(&mapping.src) {
+            for entry in WalkDir::new(&mapping.src).sort_by_file_name() {
                 let entry = entry?;
                 let rel = entry.path().strip_prefix(&mapping.src)?;
                 let dst = if rel.as_os_str().is_empty() {
@@ -659,10 +658,21 @@ mod tests {
         let dot_seg = parse_file_mapping(&format!("{}:./nested/./b.txt", file.display())).unwrap();
         assert_eq!(dot_seg.dest_rel, PathBuf::from("nested/b.txt"));
 
-        for bad_dest in [".", "..", "sub/../b.txt", "/", "sub\\b.txt", "a\0b"] {
+        let colons = dir.path().join("log-12:00:00.txt");
+        fs::write(&colons, "log").unwrap();
+        let whole = parse_file_mapping(&colons.display().to_string()).unwrap();
+        assert_eq!(whole.src, colons);
+        assert_eq!(whole.dest_rel, PathBuf::from("log-12:00:00.txt"));
+        let mapped = parse_file_mapping(&format!("{}:logs/a:b.txt", colons.display())).unwrap();
+        assert_eq!(mapped.src, colons);
+        assert_eq!(mapped.dest_rel, PathBuf::from("logs/a:b.txt"));
+        let missing = format!("{}/missing:x", dir.path().display());
+        assert!(!parse_file_mapping(&missing).unwrap_err().is::<UsageError>());
+
+        for bad_dest in ["", ".", "..", "sub/../b.txt", "/", "sub\\b.txt", "a\0b"] {
             let spec = format!("{}:{bad_dest}", file.display());
             assert!(
-                parse_file_mapping(&spec).is_err(),
+                parse_file_mapping(&spec).unwrap_err().is::<UsageError>(),
                 "expected invalid destination error for {spec:?}"
             );
         }

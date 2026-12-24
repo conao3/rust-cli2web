@@ -1,4 +1,4 @@
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use flate2::read::GzDecoder;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeSet, VecDeque};
@@ -173,13 +173,13 @@ pub fn ensure_asset_with_limit(
     let mut resp = agent
         .get(spec.tarball_url)
         .call()
-        .with_context(|| format!("download {}", spec.tarball_url))?;
+        .map_err(|err| anyhow!("download {}: {err}", spec.tarball_url))?;
     let mut bytes = Vec::new();
     resp.body_mut()
         .as_reader()
         .take(max_bytes.saturating_add(1))
         .read_to_end(&mut bytes)
-        .with_context(|| format!("read response body for {}", spec.tarball_url))?;
+        .map_err(|err| anyhow!("read response body for {}: {err}", spec.tarball_url))?;
     if bytes.len() as u64 > max_bytes {
         bail!(
             "asset {}@{} exceeds maximum download size ({} bytes > {} bytes)",

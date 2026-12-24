@@ -15,17 +15,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
-      - name: Build demo-tui (aarch64-unknown-linux-musl)
-        run: |
-          rustup target add aarch64-unknown-linux-musl
-          LLD=$(rustc --print sysroot)/lib/rustlib/x86_64-unknown-linux-gnu/bin/rust-lld
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_LINKER="$LLD" \
-          CARGO_TARGET_AARCH64_UNKNOWN_LINUX_MUSL_RUSTFLAGS="-C target-feature=+crt-static -C link-self-contained=yes" \
-            cargo build --release --target aarch64-unknown-linux-musl --manifest-path examples/demo-tui/Cargo.toml
       - name: Build static browser demo bundle
         run: |
           nix run . -- bundle build-bundle \
-            --bin examples/demo-tui/target/aarch64-unknown-linux-musl/release/demo-tui \
+            --cargo-dir examples/demo-tui \
             --files examples/demo-tui/samples/welcome.md examples/demo-tui/samples/server.log examples/demo-tui/samples/config.json \
             --title "demo-tui" \
             --description "Interactive ratatui TUI running on Linux in WebAssembly" \

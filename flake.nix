@@ -17,6 +17,10 @@
       url = "github:conao3/lean-leanfran";
       inputs.nixpkgs.follows = "nixpkgs";
     };
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
 
   outputs =
@@ -34,6 +38,11 @@
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
           cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
+          rustBin = inputs.rust-overlay.lib.mkRustBin { } pkgs;
+          crossToolchain = rustBin.stable.latest.minimal.override {
+            extensions = [ "llvm-tools-preview" ];
+            targets = [ "aarch64-unknown-linux-musl" ];
+          };
         in
         {
           treefmt = {
@@ -87,7 +96,13 @@
             ];
             postInstall = ''
               wrapProgram "$out/bin/cli2web" \
-                --prefix PATH : ${pkgs.lib.makeBinPath [ pkgs.e2fsprogs ]}
+                --prefix PATH : ${
+                  pkgs.lib.makeBinPath [
+                    crossToolchain
+                    pkgs.e2fsprogs
+                  ]
+                } \
+                --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.stdenv.cc ]}
             '';
             meta = {
               description = "Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel";

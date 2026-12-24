@@ -12,7 +12,7 @@ use std::collections::BTreeSet;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
@@ -637,7 +637,7 @@ fn cli_supports_file_uri_stdin_output_formats_and_exit_codes() {
     write_fake_aarch64_elf(&bin_path);
     let (cache_dir, unkernel_dir) = populate_fake_assets(dir.path());
 
-    // Domain validation errors (--repo scheme and short non-ELF --bin) -> exit code 254.
+    // Input validation errors -> exit code 252, and a short non-ELF --bin -> 254.
     let bad_url = Command::new(exe)
         .args([
             "bundle",
@@ -655,7 +655,7 @@ fn cli_supports_file_uri_stdin_output_formats_and_exit_codes() {
         ])
         .output()
         .unwrap();
-    assert_eq!(bad_url.status.code(), Some(254));
+    assert_eq!(bad_url.status.code(), Some(252));
 
     let short_bin = dir.path().join("tiny.sh");
     fs::write(&short_bin, "#!/bin/sh\n").unwrap();
@@ -761,6 +761,146 @@ fn cli_supports_file_uri_stdin_output_formats_and_exit_codes() {
     assert!(table_stdout.contains("OutputDir"), "{table_stdout}");
     assert!(table_stdout.contains("BundleRawBytes"), "{table_stdout}");
     assert!(table_stdout.contains("ThirdPartyPath"), "{table_stdout}");
+}
+
+#[test]
+fn cli_rejects_conflicting_and_out_of_range_parameters() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("demo-tool");
+    write_fake_aarch64_elf(&bin);
+    let bin = bin.to_str().unwrap();
+
+    let stdin = "file:///dev/stdin";
+    let cases: [&[&str]; 13] = [
+        &["--cargo-dir", "."],
+        &["--worker", "main", "--coi"],
+        &["--worker", "worker-no-coi", "--coi"],
+        &["--memory", "0"],
+        &["--memory", "63"],
+        &["--memory", "4097"],
+        &["--cpus", "0"],
+        &["--cpus", "17"],
+        &["--title", stdin, "--description", stdin],
+        &["--env", "NO_VALUE"],
+        &["--env", "A=1", "--env", "A=2"],
+        &["--bin-name", "a/b"],
+        &["--url", "ftp://example.com"],
+    ];
+    for extra in cases {
+        let out = Command::new(env!("CARGO_BIN_EXE_cli2web"))
+            .current_dir(dir.path())
+            .args(["bundle", "build-bundle", "--bin", bin])
+            .args(extra)
+            .stdin(Stdio::null())
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(252),
+            "{extra:?}: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+    assert!(!dir.path().join("dist").exists());
+}
+
+#[test]
+fn cli_clean_replaces_an_existing_bundle_and_refuses_other_directories() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("demo-tool");
+    write_fake_aarch64_elf(&bin);
+    let (cache_dir, unkernel_dir) = populate_fake_assets(dir.path());
+    let build = |out: &Path, extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_cli2web"))
+            .current_dir(dir.path())
+            .args(["bundle", "build-bundle", "--disk-format", "tar"])
+            .args([Path::new("--bin"), &bin, Path::new("--out"), out])
+            .args([Path::new("--cache-dir"), &cache_dir])
+            .args([Path::new("--unkernel-dir"), &unkernel_dir])
+            .args(extra)
+            .output()
+            .unwrap()
+            .status
+            .code()
+    };
+
+    let out = dir.path().join("dist");
+    assert_eq!(build(&out, &["--clean"]), Some(0));
+    fs::write(out.join("CNAME"), "demo.example.com\n").unwrap();
+    assert_eq!(build(&out, &[]), Some(0));
+    assert!(out.join("CNAME").is_file());
+    assert_eq!(build(&out, &["--clean"]), Some(0));
+    assert!(!out.join("CNAME").exists());
+    assert!(out.join("index.html").is_file());
+
+    let other = dir.path().join("documents");
+    fs::create_dir(&other).unwrap();
+    fs::write(other.join("notes.txt"), "mine").unwrap();
+    assert_eq!(build(&other, &["--clean"]), Some(254));
+    assert_eq!(build(Path::new("."), &["--clean"]), Some(252));
+    assert!(other.join("notes.txt").is_file());
+    assert!(bin.is_file());
+}
+
+#[test]
+fn staging_skips_symlinks_inside_a_directory_and_follows_a_symlink_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = dir.path().join("tool");
+    write_fake_aarch64_elf(&bin);
+    let resolved = resolve_or_build_binary(Some(&bin), None, None).unwrap();
+    let samples = dir.path().join("samples");
+    fs::create_dir(&samples).unwrap();
+    fs::write(samples.join("real.txt"), "real").unwrap();
+    symlink(samples.join("real.txt"), samples.join("link.txt")).unwrap();
+
+    let mappings = [
+        parse_file_mapping(samples.to_str().unwrap()).unwrap(),
+        parse_file_mapping(samples.join("link.txt").to_str().unwrap()).unwrap(),
+    ];
+    let staged = stage_demo_tree(&dir.path().join("staging"), &resolved, &[], &mappings).unwrap();
+    assert_eq!(staged, ["link.txt", "samples/real.txt"]);
+}
+
+#[test]
+fn ext4_image_bytes_do_not_depend_on_source_owner_time_or_mode() {
+    if !Command::new("mkfs.ext4")
+        .arg("-V")
+        .output()
+        .is_ok_and(|out| out.status.success())
+    {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let build = |name: &str, dir_mode: u32, mtime: u64| {
+        let staging = dir.path().join(name);
+        let nested = staging.join("work").join("nested");
+        fs::create_dir_all(&nested).unwrap();
+        let file = nested.join("a.txt");
+        fs::write(&file, "payload").unwrap();
+        fs::File::open(&file)
+            .unwrap()
+            .set_modified(std::time::UNIX_EPOCH + Duration::from_secs(mtime))
+            .unwrap();
+        fs::set_permissions(&nested, fs::Permissions::from_mode(dir_mode)).unwrap();
+        // Only root can change the owner. Other users still cover times and modes.
+        let _ = std::os::unix::fs::chown(&file, Some(mtime as u32 % 60000), Some(77));
+        let out = dir.path().join(format!("{name}-out"));
+        fs::create_dir(&out).unwrap();
+        let disk = build_disk_image(&staging, &out, DiskFormatArg::Ext4).unwrap();
+        (fs::read(&disk.path).unwrap(), disk.path)
+    };
+
+    let (first, path) = build("first", 0o755, 1_000_000_000);
+    let (second, _) = build("second", 0o700, 1_700_000_001);
+    assert!(first == second, "ext4 images differ");
+
+    if let Ok(fsck) = Command::new("e2fsck").arg("-fn").arg(&path).output() {
+        assert!(
+            fsck.status.success(),
+            "{}",
+            String::from_utf8_lossy(&fsck.stdout)
+        );
+    }
 }
 
 #[test]

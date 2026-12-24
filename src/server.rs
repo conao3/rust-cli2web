@@ -1,4 +1,4 @@
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, anyhow};
 use std::fs::File;
 use std::io::{BufRead, BufReader, Read, Seek, SeekFrom, Write};
 use std::net::{TcpListener, TcpStream};
@@ -19,6 +19,41 @@ pub struct ServeOptions {
     pub host: String,
     pub port: u16,
     pub coi_headers: bool,
+    pub debug: bool,
+}
+
+/// Writes one request log line to stderr under `--debug`.
+struct RequestLog {
+    enabled: bool,
+    request: String,
+}
+
+impl RequestLog {
+    fn new(enabled: bool) -> Self {
+        Self {
+            enabled,
+            request: "-".to_owned(),
+        }
+    }
+
+    fn write(&self, status: &str, detail: &str) {
+        if self.enabled {
+            let code = status.split(' ').next().unwrap_or(status);
+            eprintln!("[http] {code} {}{detail}", self.request);
+        }
+    }
+}
+
+fn has_hidden_segment(path: &Path) -> bool {
+    path.components()
+        .any(|comp| crate::policy::model::is_hidden_segment(comp.as_os_str().to_string_lossy()))
+}
+
+/// A canonical path is served only inside `root` and outside dotfiles and dot directories.
+fn is_servable(root: &Path, canonical: &Path) -> bool {
+    canonical
+        .strip_prefix(root)
+        .is_ok_and(|rel| !has_hidden_segment(rel))
 }
 
 fn mime_type(path: &Path) -> &'static str {
@@ -158,7 +193,9 @@ fn write_simple_response(
     body: &str,
     coi_headers: bool,
     head_only: bool,
+    log: &RequestLog,
 ) -> std::io::Result<()> {
+    log.write(status, "");
     let extra = if coi_headers { COI_HEADERS } else { "" };
     let allow = if status == "405 Method Not Allowed" {
         "Allow: GET, HEAD\r\n"
@@ -176,7 +213,8 @@ fn write_simple_response(
     Ok(())
 }
 
-fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Result<()> {
+fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool, debug: bool) -> Result<()> {
+    let mut log = RequestLog::new(debug);
     stream.set_read_timeout(Some(IO_TIMEOUT))?;
     stream.set_write_timeout(Some(IO_TIMEOUT))?;
     let mut reader = BufReader::new(stream.try_clone()?);
@@ -190,6 +228,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 "Request Header Fields Too Large\n",
                 coi_headers,
                 false,
+                &log,
             )?;
             return Ok(());
         }
@@ -200,6 +239,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
     let head_only = method == "HEAD";
     let raw_target = parts.next().unwrap_or("");
     let version = parts.next().unwrap_or("");
+    log.request = format!("{method} {raw_target}").escape_debug().to_string();
     if !raw_target.starts_with('/')
         || !matches!(version, "HTTP/1.0" | "HTTP/1.1")
         || parts.next().is_some()
@@ -210,6 +250,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "Bad Request\n",
             coi_headers,
             head_only,
+            &log,
         )?;
         return Ok(());
     }
@@ -227,6 +268,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                     "Request Header Fields Too Large\n",
                     coi_headers,
                     head_only,
+                    &log,
                 )?;
                 return Ok(());
             }
@@ -242,6 +284,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                         "Request Header Fields Too Large\n",
                         coi_headers,
                         head_only,
+                        &log,
                     )?;
                     return Ok(());
                 }
@@ -267,6 +310,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "Method Not Allowed\n",
             coi_headers,
             false,
+            &log,
         )?;
         return Ok(());
     }
@@ -282,10 +326,22 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "Bad Request\n",
             coi_headers,
             head_only,
+            &log,
         )?;
         return Ok(());
     };
     let rel = decoded.trim_start_matches('/');
+    if has_hidden_segment(Path::new(rel)) {
+        write_simple_response(
+            &mut stream,
+            "404 Not Found",
+            "Not Found\n",
+            coi_headers,
+            head_only,
+            &log,
+        )?;
+        return Ok(());
+    }
     let candidate = if rel.is_empty() {
         root.to_path_buf()
     } else {
@@ -299,16 +355,18 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "Not Found\n",
             coi_headers,
             head_only,
+            &log,
         )?;
         return Ok(());
     };
-    if !canonical_candidate.starts_with(root) {
+    if !is_servable(root, &canonical_candidate) {
         write_simple_response(
             &mut stream,
             "404 Not Found",
             "Not Found\n",
             coi_headers,
             head_only,
+            &log,
         )?;
         return Ok(());
     }
@@ -326,6 +384,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 "HTTP/1.1 308 Permanent Redirect\r\nLocation: {location}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n{extra}\r\n",
                 body.len()
             );
+            log.write("308", "");
             stream.write_all(header.as_bytes())?;
             if !head_only {
                 stream.write_all(body.as_bytes())?;
@@ -333,7 +392,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             return Ok(());
         }
         match canonical_candidate.join("index.html").canonicalize() {
-            Ok(p) if p.starts_with(root) && p.is_file() => p,
+            Ok(p) if is_servable(root, &p) && p.is_file() => p,
             _ => {
                 write_simple_response(
                     &mut stream,
@@ -341,6 +400,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                     "Not Found\n",
                     coi_headers,
                     head_only,
+                    &log,
                 )?;
                 return Ok(());
             }
@@ -354,6 +414,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
             "Not Found\n",
             coi_headers,
             head_only,
+            &log,
         )?;
         return Ok(());
     };
@@ -366,7 +427,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 std::io::ErrorKind::NotFound => ("404 Not Found", "Not Found\n"),
                 _ => ("500 Internal Server Error", "Internal Server Error\n"),
             };
-            write_simple_response(&mut stream, status, body, coi_headers, head_only)?;
+            write_simple_response(&mut stream, status, body, coi_headers, head_only, &log)?;
             return Ok(());
         }
     };
@@ -379,6 +440,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 "Internal Server Error\n",
                 coi_headers,
                 head_only,
+                &log,
             )?;
             return Ok(());
         }
@@ -395,7 +457,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
         match parse_range(rh, total) {
             RangeResult::Range(start, end) => {
                 let len = end - start + 1;
-                eprintln!("[http] 206 {method} {path_only} ({start}-{end}/{total})");
+                log.write("206", &format!(" ({start}-{end}/{total})"));
                 let header = format!(
                     "HTTP/1.1 206 Partial Content\r\n\
                      Content-Type: {mime}\r\n\
@@ -412,6 +474,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
                 return Ok(());
             }
             RangeResult::Unsatisfiable => {
+                log.write("416", "");
                 let header = format!(
                     "HTTP/1.1 416 Range Not Satisfiable\r\n\
                      Content-Range: bytes */{total}\r\n\
@@ -426,7 +489,7 @@ fn handle_client(mut stream: TcpStream, root: &Path, coi_headers: bool) -> Resul
         }
     }
 
-    eprintln!("[http] 200 {method} {path_only} ({total} B)");
+    log.write("200", &format!(" ({total} B)"));
     let header = format!(
         "HTTP/1.1 200 OK\r\n\
          Content-Type: {mime}\r\n\
@@ -453,7 +516,12 @@ impl Drop for ConnectionGuard {
     }
 }
 
-pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Result<()> {
+pub fn serve_on(
+    listener: TcpListener,
+    root: PathBuf,
+    coi_headers: bool,
+    debug: bool,
+) -> Result<()> {
     let root = Arc::new(
         root.canonicalize()
             .with_context(|| format!("directory not found: {}", root.display()))?,
@@ -474,6 +542,7 @@ pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Resu
                         "Service Unavailable\n",
                         coi_headers,
                         false,
+                        &RequestLog::new(debug),
                     );
                     let _ = stream.shutdown(std::net::Shutdown::Write);
                     let _ = std::io::copy(
@@ -488,8 +557,10 @@ pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool) -> Resu
                 let root = Arc::clone(&root);
                 thread::spawn(move || {
                     let _guard = guard;
-                    if let Err(err) = handle_client(stream, &root, coi_headers) {
-                        let _ = err;
+                    if let Err(err) = handle_client(stream, &root, coi_headers, debug)
+                        && debug
+                    {
+                        eprintln!("[http] connection error: {err:#}");
                     }
                 });
             }
@@ -507,7 +578,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
         .canonicalize()
         .with_context(|| format!("directory not found: {}", opts.dir.display()))?;
     let listener = TcpListener::bind((opts.host.as_str(), opts.port))
-        .with_context(|| format!("bind {} on port {}", opts.host, opts.port))?;
+        .map_err(|err| anyhow!("bind {} on port {}: {err}", opts.host, opts.port))?;
     let local_addr = listener.local_addr()?;
     if !local_addr.ip().is_loopback() {
         eprintln!(
@@ -523,7 +594,7 @@ pub fn serve(opts: ServeOptions) -> Result<()> {
     });
     println!("{startup}");
 
-    serve_on(listener, root, opts.coi_headers)
+    serve_on(listener, root, opts.coi_headers, opts.debug)
 }
 
 #[cfg(test)]

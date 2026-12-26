@@ -336,11 +336,10 @@ fn run_server_requests(extra: &[&str]) -> (String, String) {
         .stderr(Stdio::piped())
         .spawn()
         .unwrap();
-    let mut startup = String::new();
-    BufReader::new(child.stdout.take().unwrap())
-        .read_line(&mut startup)
-        .unwrap();
-    let json: serde_json::Value = serde_json::from_str(&startup).unwrap();
+    let mut stdout_reader = BufReader::new(child.stdout.take().unwrap());
+    let mut stdout = String::new();
+    stdout_reader.read_line(&mut stdout).unwrap();
+    let json: serde_json::Value = serde_json::from_str(&stdout).unwrap();
     let addr = json["Url"]
         .as_str()
         .unwrap()
@@ -356,6 +355,7 @@ fn run_server_requests(extra: &[&str]) -> (String, String) {
         send_raw(addr, request.as_bytes());
     }
     child.kill().unwrap();
+    stdout_reader.read_to_string(&mut stdout).unwrap();
     let mut stderr = String::new();
     child
         .stderr
@@ -364,16 +364,17 @@ fn run_server_requests(extra: &[&str]) -> (String, String) {
         .read_to_string(&mut stderr)
         .unwrap();
     child.wait().unwrap();
-    (startup, stderr)
+    (stdout, stderr)
 }
 
 #[test]
 fn server_logs_every_status_only_with_debug_and_prints_one_json_line() {
-    let (startup, quiet) = run_server_requests(&["--output", "table"]);
-    assert_eq!(startup.lines().count(), 1);
+    let (stdout, quiet) = run_server_requests(&["--output", "table"]);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
     assert_eq!(quiet, "");
 
-    let (_, verbose) = run_server_requests(&["--debug"]);
+    let (stdout, verbose) = run_server_requests(&["--debug"]);
+    assert_eq!(stdout.lines().count(), 1, "{stdout}");
     for line in [
         "[http] 200 GET / (2 B)",
         "[http] 416 GET /",

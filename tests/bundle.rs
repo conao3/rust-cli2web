@@ -611,14 +611,11 @@ fn ext4_to_tar_rebuild_cleans_stale_managed_files_and_matches_fresh_bundle_bytes
         fs::read_to_string(shared_out.join("CNAME")).unwrap(),
         "demo.example.com\n"
     );
-    assert_eq!(
-        rebuild_report["BundleRawBytes"],
-        fresh_report["BundleRawBytes"]
-    );
-    assert_eq!(
-        rebuild_report["BundleGzipBytes"],
-        fresh_report["BundleGzipBytes"]
-    );
+    for key in ["BundleRawBytes", "BundleGzipBytes"] {
+        let rebuilt = rebuild_report[key].as_u64();
+        assert!(rebuilt.is_some(), "{key} is not a u64: {rebuild_report}");
+        assert_eq!(rebuilt, fresh_report[key].as_u64(), "{key}");
+    }
 }
 
 #[test]
@@ -771,7 +768,7 @@ fn cli_rejects_conflicting_and_out_of_range_parameters() {
     let bin = bin.to_str().unwrap();
 
     let stdin = "file:///dev/stdin";
-    let cases: [&[&str]; 13] = [
+    let cases: [&[&str]; 15] = [
         &["--cargo-dir", "."],
         &["--worker", "main", "--coi"],
         &["--worker", "worker-no-coi", "--coi"],
@@ -785,6 +782,8 @@ fn cli_rejects_conflicting_and_out_of_range_parameters() {
         &["--env", "A=1", "--env", "A=2"],
         &["--bin-name", "a/b"],
         &["--url", "ftp://example.com"],
+        &["--url", "https://?q"],
+        &["--repo", "https://#frag"],
     ];
     for extra in cases {
         let out = Command::new(env!("CARGO_BIN_EXE_cli2web"))
@@ -906,17 +905,23 @@ fn ext4_image_bytes_do_not_depend_on_source_owner_time_or_mode() {
 #[test]
 fn tracked_text_files_contain_no_forbidden_punctuation() {
     let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
-    let tracked: Vec<String> = match Command::new("git")
-        .args(["ls-files"])
+    // `.git` is a file in a worktree and is absent from a source archive.
+    if !manifest_dir.join(".git").exists() {
+        eprintln!("skipped: no Git metadata in {}", manifest_dir.display());
+        return;
+    }
+    let out = Command::new("git")
+        .arg("ls-files")
         .current_dir(&manifest_dir)
         .output()
-    {
-        Ok(out) if out.status.success() => String::from_utf8_lossy(&out.stdout)
-            .lines()
-            .map(str::to_owned)
-            .collect(),
-        _ => Vec::new(),
-    };
+        .expect("git should run in a checkout");
+    assert!(
+        out.status.success(),
+        "git ls-files failed: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let tracked = String::from_utf8(out.stdout).unwrap();
+    assert!(!tracked.is_empty(), "git ls-files listed no files");
 
     let forbidden = [
         ('\u{00B7}', "U+00B7 MIDDLE DOT"),
@@ -926,7 +931,7 @@ fn tracked_text_files_contain_no_forbidden_punctuation() {
     let binary_exts = ["png", "jpg", "jpeg", "gif", "webp", "ico", "wasm"];
     let mut violations = Vec::new();
 
-    for rel in &tracked {
+    for rel in tracked.lines() {
         if rel == "src/policy.rs" || rel.starts_with(".leanfran/") || rel.starts_with("audit/") {
             continue;
         }

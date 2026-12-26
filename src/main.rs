@@ -435,7 +435,7 @@ fn validate_http_url(flag: &str, raw: &str) -> Result<()> {
         ))
         .into());
     };
-    let host = rest.split('/').next().unwrap_or("");
+    let host = rest.split(['/', '?', '#']).next().unwrap_or("");
     if host.is_empty() || raw.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(UsageError::new(format!(
             "invalid {flag} value {raw:?}: must be a valid http:// or https:// URL without whitespace or control characters"
@@ -911,12 +911,16 @@ mod tests {
     fn http_url_validation_rejects_non_http_schemes_and_whitespace() {
         assert!(validate_http_url("--url", "https://example.com/demo/").is_ok());
         assert!(validate_http_url("--repo", "http://localhost:8080/repo").is_ok());
+        assert!(validate_http_url("--url", "https://example.com?q=1#frag").is_ok());
+        assert!(validate_http_url("--repo", "http://localhost:8080#frag").is_ok());
         for bad in [
             "javascript:alert(1)",
             "data:text/html,hi",
             "ftp://example.com",
             "https://",
             "https:///path",
+            "https://?q",
+            "http://#frag",
             "https://example.com/a b",
             "https://example.com/a\nb",
         ] {

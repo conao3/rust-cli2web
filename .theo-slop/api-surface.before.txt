@@ -1,0 +1,380 @@
+cli2web 0.1.2 at 7ad15e0a0e95712a50950c278a64ffe9aaa2aee1
+Public declarations and CLI help. rt denotes leanfran::runtime.
+
+[cli2web::assets]
+pub const MAX_ASSET_BYTES: u64
+#[derive(Debug, Clone, Copy)]
+pub struct NpmAssetSpec {
+    pub id: &'static str,
+    pub package_name: &'static str,
+    pub version: &'static str,
+    pub tarball_url: &'static str,
+    pub sha256: &'static str,
+}
+pub const UNKERNEL_ASSET: NpmAssetSpec
+pub const UNKERNEL_LINUX_VERSION: &str
+pub const UNKERNEL_BUSYBOX_VERSION: &str
+pub const XTERM_ASSET: NpmAssetSpec
+pub const XTERM_FIT_ASSET: NpmAssetSpec
+pub const COI_ASSET: NpmAssetSpec
+pub struct ResolvedAssets {
+    pub unkernel_dir: PathBuf,
+    pub xterm_dir: PathBuf,
+    pub xterm_fit_dir: PathBuf,
+    pub coi_dir: Option<PathBuf>,
+}
+pub fn default_cache_dir() -> Result<PathBuf>
+pub fn ensure_asset(cache_dir: &Path, spec: NpmAssetSpec) -> Result<PathBuf>
+pub fn ensure_asset_with_limit(cache_dir: &Path, spec: NpmAssetSpec, max_bytes: u64) -> Result<PathBuf>
+pub fn read_unkernel_package_version(dir: &Path) -> Option<String>
+pub fn is_verified_pinned_unkernel_dir(dir: &Path) -> bool
+pub fn resolve_all(cache_dir: &Path, unkernel_override: Option<&Path>, include_coi: bool) -> Result<ResolvedAssets>
+pub fn copy_vendor_assets(assets: &ResolvedAssets, out_dir: &Path) -> Result<()>
+
+[cli2web::builder]
+pub const TARGET_TRIPLE: &str
+#[derive(Debug, Clone)]
+pub struct ResolvedBinary {
+    pub path: PathBuf,
+    pub name: String,
+    pub is_static: bool,
+}
+#[derive(Debug, Clone)]
+pub struct FileMapping {
+    pub src: PathBuf,
+    pub dest_rel: PathBuf,
+}
+pub fn parse_file_mapping(spec: &str) -> Result<FileMapping>
+pub fn validate_aarch64_elf(path: &Path) -> Result<bool>
+pub fn validate_bin_name(name: &str) -> Result<()>
+pub fn resolve_or_build_binary(bin_path: Option<&Path>, cargo_dir: Option<&Path>, bin_name_override: Option<&str>) -> Result<ResolvedBinary>
+pub fn stage_demo_tree(staging_root: &Path, primary_bin: &ResolvedBinary, extra_bins: &[PathBuf], files: &[FileMapping]) -> Result<Vec<String>>
+
+[cli2web::clean]
+pub fn remove_managed_path(path: &Path) -> Result<()>
+pub fn check_clean_target(out_dir: &Path, protected: &[PathBuf]) -> Result<()>
+pub fn clean_out_dir(out_dir: &Path) -> Result<()>
+
+[cli2web::disk]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum DiskFormatArg {
+    Auto,
+    Ext4,
+    Tar,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BuiltDiskFormat {
+    Ext4,
+    Tar,
+}
+impl BuiltDiskFormat
+pub fn as_str(&self) -> &'static str
+pub struct BuiltDisk {
+    pub format: BuiltDiskFormat,
+    pub filename: String,
+    pub path: PathBuf,
+    pub size_bytes: u64,
+}
+pub fn build_disk_image(staging_dir: &Path, out_dir: &Path, requested: DiskFormatArg) -> Result<BuiltDisk>
+
+[cli2web::error]
+#[derive(Debug)]
+pub struct UsageError (private field)
+impl UsageError
+pub fn new(message: impl Into<String>) -> Self
+impl fmt::Display for UsageError
+impl std::error::Error for UsageError
+pub fn exit_code(err: &anyhow::Error) -> u8
+
+[cli2web::ext4]
+pub const FILESYSTEM_UUID: &str
+pub const HASH_SEED: &str
+pub const TIMESTAMP: u32
+pub fn normalize_metadata(path: &Path) -> Result<()>
+
+[cli2web::licenses]
+pub fn write_licenses(assets: &ResolvedAssets, out_dir: &Path) -> Result<()>
+
+[cli2web::policy]
+pub fn nat_from_u64(v: u64) -> Nat
+pub fn nat_to_u64(v: &Nat) -> u64
+pub fn resolve_byte_range(has_start: bool, start_val: u64, has_end: bool, end_val: u64, total: u64) -> Option<(u64, u64)>
+pub fn compute_ext4_size_kib(data_bytes: u64, entries: u64) -> u64
+pub fn check_aarch64_elf_header(hdr: &[u8; 64]) -> bool
+
+[cli2web::preview]
+pub struct PreviewConfig<'a> {
+    pub title: &'a str,
+    pub description: &'a str,
+    pub command: &'a str,
+    pub demo_url: Option<&'a str>,
+    pub sample_files: &'a [String],
+    pub disk_format: BuiltDiskFormat,
+    pub include_coi: bool,
+}
+pub fn generate_preview_and_snippet(cfg: &PreviewConfig<'_>, out_dir: &Path) -> Result<()>
+
+[cli2web::server]
+pub struct ServeOptions {
+    pub dir: PathBuf,
+    pub host: String,
+    pub port: u16,
+    pub coi_headers: bool,
+    pub debug: bool,
+}
+pub fn serve_on(listener: TcpListener, root: PathBuf, coi_headers: bool, debug: bool) -> Result<()>
+pub fn serve(opts: ServeOptions) -> Result<()>
+
+[cli2web::policy::model]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum WorkerKind {
+    Auto = 0,
+    Worker = 1,
+    WorkerNoCoi = 2,
+    Main = 3,
+}
+impl WorkerKind
+pub fn from_lean_tag(tag: u32) -> Self
+impl rt::ToLean for WorkerKind
+impl rt::FromLean for WorkerKind
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct RuntimePlan {
+    pub effective_mode: WorkerKind,
+    pub include_coi: bool,
+    pub cpus: rt::Nat,
+}
+impl rt::ToLean for RuntimePlan
+impl rt::FromLean for RuntimePlan
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub enum Location {
+    Stdin,
+    File { path: String },
+    Literal { text: String },
+}
+impl rt::ToLean for Location
+impl rt::FromLean for Location
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ByteRange {
+    pub start_pos: rt::Nat,
+    pub end_pos: rt::Nat,
+}
+impl rt::ToLean for ByteRange
+impl rt::FromLean for ByteRange
+pub fn usage_exit_code() -> rt::Nat
+pub fn is_hidden_segment(segment: impl AsRef<str>) -> bool
+pub fn resolve_worker(mode: WorkerKind, no_coi: bool, cpus: rt::Nat) -> RuntimePlan
+pub fn ext4_size_kib(data_bytes: rt::Nat, entries: rt::Nat) -> rt::Nat
+pub fn fatal_exit_code() -> rt::Nat
+pub fn is_aarch64_elf(b0: rt::Nat, b1: rt::Nat, b2: rt::Nat, b3: rt::Nat, cls: rt::Nat, endian: rt::Nat, machine: rt::Nat) -> bool
+pub fn failure_exit_code(usage: bool, unexpected: bool) -> rt::Nat
+pub fn locate(value: impl AsRef<str>) -> Location
+pub fn coi_conflicts(mode: WorkerKind, coi: bool) -> bool
+pub fn resolve_range(has_start: bool, start_val: rt::Nat, has_end: bool, end_val: rt::Nat, total: rt::Nat) -> Option<ByteRange>
+pub fn domain_exit_code() -> rt::Nat
+
+[cli2web::policy::model::lean]
+pub fn usage_exit_code() -> rt::Lean<rt::Nat>
+pub fn is_hidden_segment(segment: impl rt::IntoLean<String>) -> rt::Lean<bool>
+pub fn resolve_worker(mode: impl rt::IntoLean<WorkerKind>, no_coi: impl rt::IntoLean<bool>, cpus: impl rt::IntoLean<rt::Nat>) -> rt::Lean<RuntimePlan>
+pub fn ext4_size_kib(data_bytes: impl rt::IntoLean<rt::Nat>, entries: impl rt::IntoLean<rt::Nat>) -> rt::Lean<rt::Nat>
+pub fn fatal_exit_code() -> rt::Lean<rt::Nat>
+pub fn is_aarch64_elf(b0: impl rt::IntoLean<rt::Nat>, b1: impl rt::IntoLean<rt::Nat>, b2: impl rt::IntoLean<rt::Nat>, b3: impl rt::IntoLean<rt::Nat>, cls: impl rt::IntoLean<rt::Nat>, endian: impl rt::IntoLean<rt::Nat>, machine: impl rt::IntoLean<rt::Nat>) -> rt::Lean<bool>
+pub fn failure_exit_code(usage: impl rt::IntoLean<bool>, unexpected: impl rt::IntoLean<bool>) -> rt::Lean<rt::Nat>
+pub fn locate(value: impl rt::IntoLean<String>) -> rt::Lean<Location>
+pub fn coi_conflicts(mode: impl rt::IntoLean<WorkerKind>, coi: impl rt::IntoLean<bool>) -> rt::Lean<bool>
+pub fn resolve_range(has_start: impl rt::IntoLean<bool>, start_val: impl rt::IntoLean<rt::Nat>, has_end: impl rt::IntoLean<bool>, end_val: impl rt::IntoLean<rt::Nat>, total: impl rt::IntoLean<rt::Nat>) -> rt::Lean<Option<ByteRange>>
+pub fn domain_exit_code() -> rt::Lean<rt::Nat>
+
+[cli2web::policy::model::local]
+pub fn usage_exit_code() -> rt::Local<rt::Nat>
+pub fn is_hidden_segment(segment: impl rt::IntoLean<String>) -> rt::Local<bool>
+pub fn resolve_worker(mode: impl rt::IntoLean<WorkerKind>, no_coi: impl rt::IntoLean<bool>, cpus: impl rt::IntoLean<rt::Nat>) -> rt::Local<RuntimePlan>
+pub fn ext4_size_kib(data_bytes: impl rt::IntoLean<rt::Nat>, entries: impl rt::IntoLean<rt::Nat>) -> rt::Local<rt::Nat>
+pub fn fatal_exit_code() -> rt::Local<rt::Nat>
+pub fn is_aarch64_elf(b0: impl rt::IntoLean<rt::Nat>, b1: impl rt::IntoLean<rt::Nat>, b2: impl rt::IntoLean<rt::Nat>, b3: impl rt::IntoLean<rt::Nat>, cls: impl rt::IntoLean<rt::Nat>, endian: impl rt::IntoLean<rt::Nat>, machine: impl rt::IntoLean<rt::Nat>) -> rt::Local<bool>
+pub fn failure_exit_code(usage: impl rt::IntoLean<bool>, unexpected: impl rt::IntoLean<bool>) -> rt::Local<rt::Nat>
+pub fn locate(value: impl rt::IntoLean<String>) -> rt::Local<Location>
+pub fn coi_conflicts(mode: impl rt::IntoLean<WorkerKind>, coi: impl rt::IntoLean<bool>) -> rt::Local<bool>
+pub fn resolve_range(has_start: impl rt::IntoLean<bool>, start_val: impl rt::IntoLean<rt::Nat>, has_end: impl rt::IntoLean<bool>, end_val: impl rt::IntoLean<rt::Nat>, total: impl rt::IntoLean<rt::Nat>) -> rt::Local<Option<ByteRange>>
+pub fn domain_exit_code() -> rt::Local<rt::Nat>
+
+$ cli2web --help
+Convert CLI/TUI tools into zero-server GitHub Pages browser demos powered by unkernel (Linux on WebAssembly)
+
+Usage: cli2web [OPTIONS] <COMMAND>
+
+Commands:
+  bundle  Build browser demo bundles from CLI/TUI tools
+  server  Serve generated browser demo bundles locally
+  help    Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output format (json, text, or table); server start-server always prints one JSON line [default: json] [possible values: json, text, table]
+      --debug            Emit verbose diagnostic output to stderr
+      --no-debug         Turn off --debug
+  -h, --help             Print help
+  -V, --version          Print version
+
+$ cli2web bundle --help
+Build browser demo bundles from CLI/TUI tools
+
+Usage: cli2web bundle [OPTIONS] <COMMAND>
+
+Commands:
+  build-bundle  Build a static browser demo bundle, preview SVG, and GitHub README snippet
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output format (json, text, or table); server start-server always prints one JSON line [default: json] [possible values: json, text, table]
+      --debug            Emit verbose diagnostic output to stderr
+      --no-debug         Turn off --debug
+  -h, --help             Print help
+
+$ cli2web bundle build-bundle --help
+Build a static browser demo bundle, preview SVG, and GitHub README snippet
+
+Usage: cli2web bundle build-bundle [OPTIONS]
+
+Options:
+      --bin <BIN>
+          Path to a pre-built aarch64-unknown-linux-musl static ELF binary
+
+      --output <OUTPUT>
+          Output format (json, text, or table); server start-server always prints one JSON line
+
+          [default: json]
+          [possible values: json, text, table]
+
+      --cargo-dir <CARGO_DIR>
+          Cargo project directory to cross-build when --bin is omitted
+
+      --debug
+          Emit verbose diagnostic output to stderr
+
+      --bin-name <BIN_NAME>
+          Guest filename in /demo/bin when used with --bin, or Cargo binary target name when used with --cargo-dir
+
+      --no-debug
+          Turn off --debug
+
+      --extra-bins <EXTRA_BINS>...
+          Additional aarch64 static binaries to install into /demo/bin
+
+      --files <FILES>...
+          Sample files or directories to bundle into /demo/work (SRC or SRC:DEST)
+
+      --cmd <CMD>
+          Startup command executed inside the Linux PTY (supports file:// and file:///dev/stdin)
+
+      --arg <VALUE>
+          Pass one literal argument to the primary binary (repeatable; use --arg=VALUE for leading hyphens)
+
+      --env <KEY=VALUE>
+          Set a public guest environment variable for demo and shell sessions (repeatable)
+
+      --after-exit <AFTER_EXIT>
+          Behavior after the startup command exits
+
+          Possible values:
+          - shell:   Print exit status and drop into an interactive /bin/sh in /demo/work
+          - restart: Automatically restart the demo command after 1 second
+
+          [default: shell]
+
+      --title <TITLE>
+          Page and preview title (default: primary binary name; supports file://)
+
+      --description <DESCRIPTION>
+          Short description shown in the header and README preview image (supports file://)
+
+          [default: "Interactive CLI/TUI demo running on real Linux in WebAssembly"]
+
+      --url <URL>
+          Public demo URL (e.g. https://<user>.github.io/<repo>/) for README-SNIPPET.md
+
+      --repo <REPO>
+          Optional repository URL linked from the top bar
+
+      --out <OUT>
+          Output directory for the static site bundle
+
+          [default: dist]
+
+      --clean
+          Remove everything except .git from an existing bundle in --out before writing
+
+      --no-clean
+          Keep files in --out that cli2web does not manage (default)
+
+      --disk-format <DISK_FORMAT>
+          Guest disk image format (ext4 with HTTP Range + OverlayFS, or pure-Rust tar via 9p)
+
+          [default: auto]
+          [possible values: auto, ext4, tar]
+
+      --worker <WORKER>
+          Browser execution mode
+
+          Possible values:
+          - auto:          Run in Web Worker with coi-serviceworker (fallback to main thread if needed)
+          - worker:        Run in Web Worker with coi-serviceworker
+          - worker-no-coi: Run in Web Worker without coi-serviceworker (no first-visit reload)
+          - main:          Run on browser main thread (no service worker, single CPU)
+
+          [default: auto]
+
+      --coi
+          Enable coi-serviceworker (default for --worker auto and worker; rejected for worker-no-coi and main)
+
+      --no-coi
+          Disable coi-serviceworker even when using worker mode
+
+      --memory <MEMORY>
+          Guest memory size in MiB (64..=4096)
+
+          [default: 256]
+
+      --cpus <CPUS>
+          Guest CPU count (1..=16; >1 active when cross-origin isolated in worker mode)
+
+          [default: 1]
+
+      --cache-dir <CACHE_DIR>
+          Override local cache directory for downloaded runtime assets
+
+      --unkernel-dir <UNKERNEL_DIR>
+          Use an existing extracted unkernel npm package directory instead of downloading
+
+  -h, --help
+          Print help (see a summary with '-h')
+
+$ cli2web server --help
+Serve generated browser demo bundles locally
+
+Usage: cli2web server [OPTIONS] <COMMAND>
+
+Commands:
+  start-server  Start an HTTP/1.1 static server with HTTP Range (206) support
+  help          Print this message or the help of the given subcommand(s)
+
+Options:
+      --output <OUTPUT>  Output format (json, text, or table); server start-server always prints one JSON line [default: json] [possible values: json, text, table]
+      --debug            Emit verbose diagnostic output to stderr
+      --no-debug         Turn off --debug
+  -h, --help             Print help
+
+$ cli2web server start-server --help
+Start an HTTP/1.1 static server with HTTP Range (206) support
+
+Usage: cli2web server start-server [OPTIONS]
+
+Options:
+      --dir <DIR>        Directory to serve [default: dist]
+      --output <OUTPUT>  Output format (json, text, or table); server start-server always prints one JSON line [default: json] [possible values: json, text, table]
+      --debug            Emit verbose diagnostic output to stderr
+      --host <HOST>      Bind host [default: 127.0.0.1]
+      --no-debug         Turn off --debug
+      --port <PORT>      Bind port [default: 8080]
+      --coi              Emit Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy directly from server
+      --no-coi           Do not emit COOP/COEP headers from server (simulate GitHub Pages)
+  -h, --help             Print help

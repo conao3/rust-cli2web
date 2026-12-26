@@ -1,0 +1,46 @@
+{
+  "base": "7ad15e0a0e95712a50950c278a64ffe9aaa2aee1",
+  "environment": "Codex Cloud, Debian 13 x86_64, four CPU quota, non-root, rustc and cargo 1.101.0, e2fsprogs 1.47.2 (mkfs.ext4 and e2fsck available)",
+  "prepare": "cargo test --locked --no-run",
+  "command": "cargo test --locked",
+  "timing": "Python perf_counter_ns around each complete subprocess with output captured, warm target, default test parallelism",
+  "runs": 10,
+  "wall_ms": [
+    606.256988,
+    501.466764,
+    603.533949,
+    573.652538,
+    648.621346,
+    716.715437,
+    643.8462,
+    564.204022,
+    685.370206,
+    603.379312
+  ],
+  "median_ms": 604.895468,
+  "min_ms": 501.466764,
+  "max_ms": 716.715437,
+  "exit_codes": [
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0,
+    0
+  ],
+  "passed_per_run": {
+    "lib": 21,
+    "bin": 7,
+    "bundle": 11,
+    "server": 7,
+    "doctests": 0
+  },
+  "failed": 0,
+  "ignored": 0,
+  "observed_flakes": [],
+  "coverage_limit": "Non-root chown is best effort in tests/bundle.rs. Ten passes do not exclude rare failures."
+}

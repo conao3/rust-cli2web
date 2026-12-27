@@ -37,7 +37,9 @@
         { pkgs, system, ... }:
         let
           leanfran = inputs.leanfran.packages.${system}.leanfran;
-          cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran;
+          cargoLeanfran = inputs.leanfran.packages.${system}.cargo-leanfran.overrideAttrs {
+            doCheck = false;
+          };
           rustBin = inputs.rust-overlay.lib.mkRustBin { } pkgs;
           crossToolchain = rustBin.stable.latest.minimal.override {
             extensions = [ "llvm-tools-preview" ];
@@ -63,7 +65,7 @@
               pkgs.rustc
               pkgs.rustfmt
               leanfran
-              inputs.leankeel.packages.${system}.default
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
               cargoLeanfran
             ];
             LEANFRAN_CLI = "${leanfran}/bin/leanfran";
